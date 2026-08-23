@@ -215,10 +215,10 @@ class WhatsQTMainWindow(QMainWindow):
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
 
-        # Set initial splitter ratio (260px sidebar, remainder right)
-        self.sidebar_widget.setMinimumWidth(200)
-        self.sidebar_widget.setMaximumWidth(380)
-        self.splitter.setSizes([260, 660])
+        # Set initial splitter ratio (330px sidebar, remainder right)
+        self.sidebar_widget.setMinimumWidth(280)
+        self.sidebar_widget.setMaximumWidth(480)
+        self.splitter.setSizes([330, 670])
         main_layout.addWidget(self.splitter)
 
         # Status Bar
@@ -510,14 +510,47 @@ class WhatsQTMainWindow(QMainWindow):
         if self.stacked_widget.currentWidget() == self.chat_view:
             self.chat_view.append_message(msg)
 
-        # Show desktop notification
+        # Show desktop notification & sound
         if config.enable_notifications and not msg.get("fromMe"):
             body = msg.get("body") or f"[{msg.get('type', 'Media')}]"
             sender = msg.get("authorName") or safe_extract_user(msg.get("from"))
             self.tray_icon.showMessage(f"Message from {sender}", body, QSystemTrayIcon.MessageIcon.Information, 4000)
+            self._play_notification_sound()
 
         # Update chat list summary quietly
         self._load_chats()
+
+    def _play_notification_sound(self):
+        import subprocess, shutil, os
+        # 1. Try native freedesktop / libcanberra sound event
+        if shutil.which("canberra-gtk-play"):
+            try:
+                subprocess.Popen(["canberra-gtk-play", "-i", "message"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return
+            except Exception:
+                pass
+        
+        # 2. Try standard system sound files with available player
+        candidates = [
+            "/usr/share/sounds/freedesktop/stereo/message.oga",
+            "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga",
+            "/usr/share/sounds/gnome/default/alerts/glass.ogg",
+            "/usr/share/sounds/freedesktop/stereo/bell.oga"
+        ]
+        for sound_path in candidates:
+            if os.path.exists(sound_path):
+                for player in ["paplay", "pw-play", "aplay", "ffplay"]:
+                    if shutil.which(player):
+                        try:
+                            args = [player, sound_path]
+                            if player == "ffplay":
+                                args = ["ffplay", "-nodisp", "-autoexit", sound_path]
+                            subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            return
+                        except Exception:
+                            pass
+        # 3. Fallback Qt beep
+        QApplication.beep()
 
     def _on_own_message_sent(self, msg: dict):
         self._load_chats()

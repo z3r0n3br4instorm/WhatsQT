@@ -1,6 +1,6 @@
 import requests
 from datetime import datetime
-from PyQt6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QLabel
+from PyQt6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QLabel, QSizePolicy
 from PyQt6.QtCore import Qt, QSize, QThread, pyqtSignal
 from PyQt6.QtGui import QPainter, QBrush, QColor, QFont, QPen, QPixmap, QPainterPath
 
@@ -151,31 +151,28 @@ class ChatItemWidget(QWidget):
 
         # Top row: Name & Time
         top_row = QHBoxLayout()
-        top_row.setSpacing(4)
+        top_row.setSpacing(6)
 
         self.name_label = QLabel(name)
         self.name_label.setStyleSheet("font-weight: bold; color: #e0e2e8; font-size: 10pt;")
-        self.name_label.setMaximumWidth(170)
-        top_row.addWidget(self.name_label)
-
-        top_row.addStretch()
+        self.name_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        top_row.addWidget(self.name_label, 1)
 
         self.time_label = QLabel(self._format_timestamp(self.chat_data.get("timestamp")))
-        self.time_label.setStyleSheet("color: #8c929a; font-size: 8pt;")
-        top_row.addWidget(self.time_label)
+        self.time_label.setStyleSheet("color: #8c929a; font-size: 8pt; white-space: nowrap;")
+        self.time_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        top_row.addWidget(self.time_label, 0)
         text_layout.addLayout(top_row)
 
         # Bottom row: Last message preview & Unread badge
         bot_row = QHBoxLayout()
-        bot_row.setSpacing(4)
+        bot_row.setSpacing(6)
 
         last_msg_text = self._format_last_msg(self.chat_data.get("lastMessage"))
         self.msg_label = QLabel(last_msg_text)
         self.msg_label.setStyleSheet("color: #919191; font-size: 9pt;")
-        self.msg_label.setMaximumWidth(190)
-        bot_row.addWidget(self.msg_label)
-
-        bot_row.addStretch()
+        self.msg_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        bot_row.addWidget(self.msg_label, 1)
 
         unread = self.chat_data.get("unreadCount", 0)
         self.unread_label = QLabel(str(unread) if unread > 0 else "")
@@ -184,7 +181,7 @@ class ChatItemWidget(QWidget):
             "font-size: 8pt; border-radius: 9px; padding: 1px 6px; min-width: 14px; text-align: center;"
         )
         self.unread_label.setVisible(unread > 0)
-        bot_row.addWidget(self.unread_label)
+        bot_row.addWidget(self.unread_label, 0)
 
         text_layout.addLayout(bot_row)
         self.layout.addLayout(text_layout)

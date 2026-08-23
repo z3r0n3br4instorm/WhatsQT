@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (
     QFrame, QFileDialog, QMessageBox, QSizePolicy, QMenu, QApplication,
     QGraphicsOpacityEffect, QSlider
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QThread, QPropertyAnimation, QEasingCurve
+from PyQt6.QtCore import Qt, pyqtSignal, QThread, QPropertyAnimation, QEasingCurve, QSize
 from PyQt6.QtGui import QPixmap, QImage, QColor, QFont, QCursor
 
 from client.api import api
