@@ -42,10 +42,30 @@ def safe_extract_user(val) -> str:
 
 
 class AudioPlayerWidget(QFrame):
-    def __init__(self, msg_id: str, duration: int = None, parent=None):
+    def __init__(self, msg_id: str, duration=None, parent=None):
         super().__init__(parent)
         self.msg_id = msg_id
-        self.duration_secs = duration or 0
+        
+        # Safely parse duration to integer seconds
+        self.duration_secs = 0
+        if duration is not None:
+            try:
+                if isinstance(duration, str):
+                    if ":" in duration:
+                        parts = duration.strip().split(":")
+                        if len(parts) == 2:
+                            self.duration_secs = int(float(parts[0])) * 60 + int(float(parts[1]))
+                        elif len(parts) == 3:
+                            self.duration_secs = int(float(parts[0])) * 3600 + int(float(parts[1])) * 60 + int(float(parts[2]))
+                        else:
+                            self.duration_secs = int(float(parts[0]))
+                    else:
+                        self.duration_secs = int(float(duration))
+                elif isinstance(duration, (int, float)):
+                    self.duration_secs = int(duration)
+            except Exception:
+                self.duration_secs = 0
+
         self.temp_audio_file = None
         self.is_downloaded = False
         self.is_loading = False
