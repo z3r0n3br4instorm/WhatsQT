@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#5c4e45"/>
+      <stop offset="100%" stop-color="#3d332c"/>
+    </linearGradient>
+    <filter id="dropShadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#000000" flood-opacity="0.4"/>
+    </filter>
+  </defs>
+  
+  <!-- Outer Rounded Square Background -->
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bgGrad)" filter="url(#dropShadow)" />
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="none" stroke="#7d6b5e" stroke-width="2" />
+  
+  <!-- Chat Bubble -->
+  <path d="M64 26 C43.01 26 26 41.67 26 61 C26 68.21 28.37 74.9 32.48 80.42 L28 98 L47.1 92.1 C52.2 94.6 57.94 96 64 96 C84.99 96 102 80.33 102 61 C102 41.67 84.99 26 64 26 Z" fill="#ffffff" />
+  
+  <!-- Inner Chat Accent / Phone Handset / Qt Glyph -->
+  <path d="M52 46 C48 46 44 50 44 55 C44 68 56 80 69 80 C74 80 78 76 78 72 L73 66 C71.5 64.5 69 65 67.5 66.5 L65.5 68.5 C60 65.5 56.5 62 53.5 56.5 L55.5 54.5 C57 53 57.5 50.5 56 49 L52 46 Z" fill="#5c4e45" />
+</svg>

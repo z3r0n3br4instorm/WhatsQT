@@ -1,0 +1,1 @@
+# WhatsQT UI Widgets package

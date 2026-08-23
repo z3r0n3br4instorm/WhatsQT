@@ -1,0 +1,1168 @@
+import express from 'express';
+import http from 'http';
+import { WebSocketServer, WebSocket } from 'ws';
+import cors from 'cors';
+import multer from 'multer';
+import qrcode from 'qrcode';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import pkg from 'whatsapp-web.js';
+const { Client, LocalAuth, MessageMedia } = pkg;
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = process.env.PORT || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
+const AUTH_TOKEN = process.env.AUTH_TOKEN || '';
+
+const upload = multer({ dest: path.join(__dirname, '.temp_uploads') });
+
+// Ensure upload directory exists
+if (!fs.existsSync(path.join(__dirname, '.temp_uploads'))) {
+    fs.mkdirSync(path.join(__dirname, '.temp_uploads'), { recursive: true });
+}
+
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+
+// Simple token middleware if AUTH_TOKEN is set
+const authMiddleware = (req, res, next) => {
+    if (AUTH_TOKEN) {
+        const token = req.headers['x-auth-token'] || req.query.token;
+        if (token !== AUTH_TOKEN) {
+            return res.status(401).json({ error: 'Unauthorized: Invalid auth token' });
+        }
+    }
+    next();
+};
+
+app.use('/api', authMiddleware);
+
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server });
+
+// State
+let clientState = 'INITIALIZING'; // 'INITIALIZING', 'QR_READY', 'AUTHENTICATING', 'READY', 'DISCONNECTED'
+let latestQrRaw = null;
+let latestQrDataUrl = null;
+let clientUserInfo = null;
+
+// Initialize WhatsApp Web Client
+let client = null;
+
+function broadcast(event, data) {
+    const payload = JSON.stringify({ event, data, timestamp: Date.now() });
+    wss.clients.forEach((ws) => {
+        if (ws.readyState === WebSocket.OPEN) {
+            ws.send(payload);
+        }
+    });
+}
+
+function cleanChromiumLocks(dirPath) {
+    if (!fs.existsSync(dirPath)) return;
+    try {
+        const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+        for (const entry of entries) {
+            const fullPath = path.join(dirPath, entry.name);
+            if (entry.isDirectory()) {
+                cleanChromiumLocks(fullPath);
+            } else if (
+                entry.name.startsWith('Singleton') ||
+                entry.name === 'parent_pid' ||
+                entry.name.includes('.lock')
+            ) {
+                try {
+                    fs.unlinkSync(fullPath);
+                    console.log(`[WhatsApp] Removed stale Chromium lock: ${fullPath}`);
+                } catch (e) {
+                    console.warn(`[WhatsApp] Failed to remove lock file ${fullPath}:`, e.message);
+                }
+            }
+        }
+    } catch (e) {
+        console.warn(`[WhatsApp] Error cleaning locks in ${dirPath}:`, e.message);
+    }
+}
+
+function initWhatsAppClient() {
+    if (client) {
+        try {
+            client.destroy();
+        } catch (e) {
+            console.error('Error destroying previous client:', e);
+        }
+    }
+
+    // Clean stale lock files from previous Docker / Chromium runs
+    const authDataPath = path.join(__dirname, '.wwebjs_auth');
+    cleanChromiumLocks(authDataPath);
+
+    clientState = 'INITIALIZING';
+    latestQrRaw = null;
+    latestQrDataUrl = null;
+    clientUserInfo = null;
+    broadcast('state_change', { state: clientState });
+
+    const findChromium = () => {
+        if (process.env.PUPPETEER_EXECUTABLE_PATH) return process.env.PUPPETEER_EXECUTABLE_PATH;
+        const candidates = ['/usr/sbin/chromium', '/usr/bin/chromium', '/usr/bin/google-chrome-stable', '/usr/bin/google-chrome', '/usr/bin/chromium-browser'];
+        for (const p of candidates) {
+            if (fs.existsSync(p)) return p;
+        }
+        return undefined;
+    };
+
+    const chromiumPath = findChromium();
+    if (chromiumPath) {
+        console.log(`[WhatsApp] Using system Chromium executable: ${chromiumPath}`);
+    }
+
+    client = new Client({
+        authStrategy: new LocalAuth({
+            dataPath: authDataPath
+        }),
+        puppeteer: {
+            headless: true,
+            executablePath: chromiumPath,
+            args: [
+                '--no-sandbox',
+                '--disable-setuid-sandbox',
+                '--disable-dev-shm-usage',
+                '--disable-accelerated-2d-canvas',
+                '--no-first-run',
+                '--no-zygote',
+                '--disable-gpu',
+                '--disable-extensions',
+                '--disable-default-apps'
+            ]
+        }
+    });
+
+    client.on('qr', async (qr) => {
+        console.log('[WhatsApp] QR code received');
+        clientState = 'QR_READY';
+        latestQrRaw = qr;
+        try {
+            latestQrDataUrl = await qrcode.toDataURL(qr, { margin: 2, scale: 8 });
+        } catch (err) {
+            console.error('Error generating QR data URL:', err);
+        }
+        broadcast('qr', { qrRaw: latestQrRaw, qrDataUrl: latestQrDataUrl });
+        broadcast('state_change', { state: clientState });
+    });
+
+    client.on('authenticated', () => {
+        console.log('[WhatsApp] Authenticated successfully');
+        clientState = 'AUTHENTICATED';
+        latestQrRaw = null;
+        latestQrDataUrl = null;
+        broadcast('authenticated', {});
+        broadcast('state_change', { state: clientState });
+    });
+
+    client.on('auth_failure', (msg) => {
+        console.error('[WhatsApp] Authentication failure:', msg);
+        clientState = 'DISCONNECTED';
+        broadcast('auth_failure', { message: msg });
+        broadcast('state_change', { state: clientState });
+    });
+
+    client.on('ready', async () => {
+        console.log('[WhatsApp] Client is READY!');
+        clientState = 'READY';
+        latestQrRaw = null;
+        latestQrDataUrl = null;
+        clientUserInfo = client.info;
+        broadcast('ready', { user: client.info });
+        broadcast('state_change', { state: clientState });
+    });
+
+    client.on('disconnected', (reason) => {
+        console.log('[WhatsApp] Client disconnected:', reason);
+        clientState = 'DISCONNECTED';
+        latestQrRaw = null;
+        latestQrDataUrl = null;
+        clientUserInfo = null;
+        broadcast('disconnected', { reason });
+        broadcast('state_change', { state: clientState });
+    });
+
+    client.on('message', async (msg) => {
+        try {
+            const formatted = await formatMessage(msg);
+            broadcast('message', formatted);
+        } catch (e) {
+            console.error('Error handling message event:', e);
+        }
+    });
+
+    client.on('message_create', async (msg) => {
+        // Includes sent messages by self
+        try {
+            if (msg.fromMe) {
+                const formatted = await formatMessage(msg);
+                broadcast('message_create', formatted);
+            }
+        } catch (e) {
+            console.error('Error handling message_create event:', e);
+        }
+    });
+
+    client.on('message_ack', (msg, ack) => {
+        broadcast('message_ack', {
+            id: msg.id._serialized,
+            chatId: msg.id.remote,
+            ack: ack // 1=sent, 2=received, 3=read, 4=played
+        });
+    });
+
+    client.on('message_revoke_everyone', async (after, before) => {
+        broadcast('message_revoke', {
+            id: after ? after.id._serialized : (before ? before.id._serialized : null),
+            chatId: after ? after.to : (before ? before.to : null)
+        });
+    });
+
+    client.initialize().catch((err) => {
+        console.error('[WhatsApp] Failed to initialize client:', err);
+        clientState = 'DISCONNECTED';
+        broadcast('state_change', { state: clientState, error: err.message });
+        console.log('[WhatsApp] Will automatically retry initialization in 5 seconds...');
+        setTimeout(() => {
+            if (clientState === 'DISCONNECTED') {
+                initWhatsAppClient();
+            }
+        }, 5000);
+    });
+}
+
+// Helper to format message object cleanly without extra Puppeteer evaluations
+function formatMessage(msg) {
+    if (!msg) return null;
+    let msgId = '';
+    if (msg.id) {
+        if (typeof msg.id === 'string') {
+            msgId = msg.id;
+        } else if (msg.id._serialized) {
+            msgId = msg.id._serialized;
+        } else if (msg.id.$1) {
+            msgId = msg.id.$1;
+        } else if (msg.id.id) {
+            msgId = msg.id.id;
+        } else {
+            msgId = String(msg.id);
+        }
+    } else {
+        msgId = `msg_${Date.now()}`;
+    }
+
+    let fromStr = msg.from ? (typeof msg.from === 'string' ? msg.from : (msg.from._serialized || '')) : '';
+    let toStr = msg.to ? (typeof msg.to === 'string' ? msg.to : (msg.to._serialized || '')) : '';
+
+    let quotedSummary = null;
+    try {
+        if (msg.hasQuotedMsg || (msg._data && (msg._data.quotedMsg || msg._data.quotedParticipant || msg._data.quotedStanzaID))) {
+            const q = (msg._data && msg._data.quotedMsg) || msg.quotedMsg;
+            if (q) {
+                const qFrom = q.from ? (typeof q.from === 'string' ? q.from : (q.from._serialized || '')) : (msg._data?.quotedParticipant?._serialized || '');
+                quotedSummary = {
+                    id: q.id ? (q.id._serialized || q.id) : (q._serialized || ''),
+                    body: q.body || q.caption || '',
+                    type: q.type || 'chat',
+                    from: qFrom,
+                    authorName: q.notifyName || (q._data && q._data.notifyName) || null,
+                    fromMe: Boolean(q.fromMe),
+                    hasMedia: Boolean(q.hasMedia)
+                };
+            } else if (msg._data && (msg._data.quotedStanzaID || msg._data.quotedParticipant)) {
+                quotedSummary = {
+                    id: msg._data.quotedStanzaID || '',
+                    body: '',
+                    type: 'chat',
+                    from: msg._data.quotedParticipant ? (msg._data.quotedParticipant._serialized || msg._data.quotedParticipant) : '',
+                    authorName: null,
+                    fromMe: false,
+                    hasMedia: false
+                };
+            }
+        }
+    } catch (e) {}
+
+    const mediaTypes = ['image', 'video', 'audio', 'ptt', 'document', 'sticker'];
+    const hasMedia = Boolean(msg.hasMedia || mediaTypes.includes(msg.type));
+
+    return {
+        id: msgId,
+        from: fromStr,
+        to: toStr,
+        author: msg.author || null,
+        authorName: msg.authorName || msg.notifyName || (msg._data && msg._data.notifyName) || null,
+        body: msg.body || msg.caption || '',
+        type: msg.type || 'chat',
+        timestamp: msg.timestamp || msg.t || Math.floor(Date.now() / 1000),
+        fromMe: Boolean(msg.fromMe !== undefined ? msg.fromMe : (msg.id && msg.id.fromMe)),
+        hasMedia: hasMedia,
+        mediaKey: msg.mediaKey || null,
+        isForwarded: Boolean(msg.isForwarded),
+        isStatus: Boolean(msg.isStatus),
+        isStarred: Boolean(msg.isStarred),
+        ack: msg.ack !== undefined ? msg.ack : 1,
+        hasQuotedMsg: Boolean(quotedSummary),
+        quotedMsg: quotedSummary,
+        duration: msg.duration || null,
+        location: msg.location || null
+    };
+}
+
+// Helper to format chat object cleanly and instantly
+function formatChat(chat) {
+    if (!chat) return null;
+    const lastMsg = chat.lastMessage ? {
+        id: chat.lastMessage.id ? (chat.lastMessage.id._serialized || chat.lastMessage.id) : null,
+        body: chat.lastMessage.body || '',
+        type: chat.lastMessage.type || 'chat',
+        timestamp: chat.lastMessage.timestamp,
+        fromMe: Boolean(chat.lastMessage.fromMe),
+        ack: chat.lastMessage.ack
+    } : null;
+
+    let chatId = '';
+    if (chat.id) {
+        chatId = typeof chat.id === 'string' ? chat.id : (chat.id._serialized || '');
+    }
+
+    return {
+        id: chatId,
+        name: chat.name || chat.formattedTitle || (chat.id && chat.id.user ? chat.id.user : 'Unknown'),
+        isGroup: Boolean(chat.isGroup),
+        isReadOnly: Boolean(chat.isReadOnly),
+        unreadCount: chat.unreadCount || 0,
+        timestamp: chat.timestamp || (lastMsg ? lastMsg.timestamp : 0),
+        pinned: Boolean(chat.pinned),
+        archived: Boolean(chat.archived),
+        isMuted: Boolean(chat.isMuted),
+        lastMessage: lastMsg,
+        profilePicUrl: null
+    };
+}
+
+// WebSocket Connection handler
+wss.on('connection', (ws) => {
+    // Send immediate initial status
+    ws.send(JSON.stringify({
+        event: 'init',
+        data: {
+            state: clientState,
+            qrRaw: latestQrRaw,
+            qrDataUrl: latestQrDataUrl,
+            user: clientUserInfo
+        },
+        timestamp: Date.now()
+    }));
+
+    ws.on('message', async (message) => {
+        try {
+            const parsed = JSON.parse(message.toString());
+            if (parsed.action === 'ping') {
+                ws.send(JSON.stringify({ event: 'pong', timestamp: Date.now() }));
+            }
+        } catch (e) {
+            console.error('WS message parse error:', e);
+        }
+    });
+});
+
+// REST API Endpoints
+
+// Server status
+app.get('/api/status', (req, res) => {
+    res.json({
+        state: clientState,
+        qrRaw: latestQrRaw,
+        qrDataUrl: latestQrDataUrl,
+        user: clientUserInfo
+    });
+});
+
+// Restart / reconnect WhatsApp client
+app.post('/api/auth/restart', (req, res) => {
+    initWhatsAppClient();
+    res.json({ success: true, message: 'Restarting WhatsApp Web instance...' });
+});
+
+// Logout and clear session
+app.post('/api/auth/logout', async (req, res) => {
+    try {
+        if (client) {
+            await client.logout();
+        }
+        res.json({ success: true, message: 'Logged out successfully' });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Request pairing code by phone number
+app.post('/api/auth/pair-code', async (req, res) => {
+    let { phoneNumber } = req.body;
+    if (!phoneNumber) {
+        return res.status(400).json({ error: 'Phone number is required' });
+    }
+    // Remove all non-numeric characters (+, spaces, dashes)
+    phoneNumber = String(phoneNumber).replace(/[^0-9]/g, '');
+    console.log(`[WhatsApp] Requesting pairing code for sanitized number: ${phoneNumber}`);
+    try {
+        if (!client) {
+            return res.status(400).json({ error: 'WhatsApp client is not initialized' });
+        }
+        const code = await client.requestPairingCode(phoneNumber);
+        console.log(`[WhatsApp] Pairing code generated: ${code}`);
+        res.json({ success: true, pairingCode: code });
+    } catch (e) {
+        console.error('[WhatsApp] Failed to request pairing code:', e);
+        res.status(500).json({ error: e.message || 'Failed to request pairing code' });
+    }
+});
+
+// Get list of all chats
+app.get('/api/chats', async (req, res) => {
+    if (clientState !== 'READY' || !client) {
+        return res.status(503).json({ error: 'WhatsApp client is not ready', state: clientState });
+    }
+    try {
+        // Direct safe evaluate from WhatsApp Store.Chat
+        let rawChats = [];
+        try {
+            rawChats = await client.pupPage.evaluate(() => {
+                const getCollection = () => {
+                    if (window.Store && window.Store.Chat) return window.Store.Chat;
+                    try {
+                        const coll = window.require('WAWebCollections');
+                        if (coll && coll.Chat) return coll.Chat;
+                    } catch (e) {}
+                    return null;
+                };
+
+                const chatColl = getCollection();
+                if (!chatColl) return [];
+
+                const models = chatColl.getModelsArray ? chatColl.getModelsArray() : (chatColl._models || []);
+                return models.map((c) => {
+                    try {
+                        let lastMsg = null;
+                        if (c.msgs && typeof c.msgs.last === 'function') {
+                            const last = c.msgs.last();
+                            if (last) {
+                                lastMsg = {
+                                    id: last.id ? (last.id._serialized || String(last.id)) : null,
+                                    body: last.body || (last.caption || ''),
+                                    type: last.type || 'chat',
+                                    timestamp: last.t || last.timestamp || 0,
+                                    fromMe: Boolean(last.id && last.id.fromMe),
+                                    ack: last.ack !== undefined ? last.ack : 0
+                                };
+                            }
+                        }
+                        const isGrp = Boolean(c.isGroup || (c.id && (String(c.id).endsWith('@g.us') || (c.id._serialized && c.id._serialized.endsWith('@g.us')))));
+                        return {
+                            id: c.id ? (c.id._serialized || String(c.id)) : '',
+                            name: c.name || c.formattedTitle || (c.contact ? (c.contact.name || c.contact.pushname) : (c.id && c.id.user ? c.id.user : 'Unknown')),
+                            isGroup: isGrp,
+                            isReadOnly: Boolean(c.isReadOnly),
+                            unreadCount: c.unreadCount || 0,
+                            timestamp: c.t || (lastMsg ? lastMsg.timestamp : 0),
+                            pinned: Boolean(c.pin || c.pinned),
+                            archived: Boolean(c.archive || c.archived),
+                            isMuted: Boolean(c.mute && c.mute.expiration !== 0),
+                            lastMessage: lastMsg,
+                            profilePicUrl: null
+                        };
+                    } catch (err) {
+                        return null;
+                    }
+                }).filter(Boolean);
+            });
+        } catch (evalErr) {
+            console.warn('[WhatsApp] Direct evaluate fallback to client.getChats:', evalErr.message);
+        }
+
+        if (rawChats && rawChats.length > 0) {
+            rawChats.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+            return res.json({ chats: rawChats });
+        }
+
+        // Fallback to library getChats
+        const chats = await client.getChats();
+        const formattedList = chats.map(chat => formatChat(chat)).filter(Boolean);
+        formattedList.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        res.json({ chats: formattedList });
+    } catch (e) {
+        console.error('[WhatsApp] Failed to get chats:', e);
+        res.status(500).json({ error: e.message || 'Failed to get chats' });
+    }
+});
+
+// Get messages for a specific chat
+app.get('/api/chats/:chatId/messages', async (req, res) => {
+    if (clientState !== 'READY' || !client) {
+        return res.status(503).json({ error: 'WhatsApp client is not ready' });
+    }
+    try {
+        const { chatId } = req.params;
+        const limit = parseInt(req.query.limit || '50', 10);
+
+        const rawMessages = await client.pupPage.evaluate(async (targetChatId, targetLimit) => {
+            try {
+                const chat = await window.WWebJS.getChat(targetChatId, { getAsModel: false });
+                if (!chat || !chat.msgs) return [];
+
+                let msgs = chat.msgs.getModelsArray ? chat.msgs.getModelsArray() : (chat.msgs._models || []);
+
+                if (targetLimit > 0 && msgs.length < targetLimit) {
+                    try {
+                        const loader = window.require ? window.require('WAWebChatLoadMessages') : null;
+                        if (loader && loader.loadEarlierMsgs) {
+                            const loaded = await loader.loadEarlierMsgs({ chat });
+                            if (loaded && loaded.length) {
+                                msgs = [...loaded, ...msgs];
+                            }
+                        }
+                    } catch (e) {}
+                }
+
+                if (msgs.length > targetLimit) {
+                    msgs = msgs.slice(-targetLimit);
+                }
+
+                // Build a comprehensive name map for all group participants and contacts
+                const participantMap = {};
+                try {
+                    const gm = chat.groupMetadata || (window.Store && window.Store.GroupMetadata && window.Store.GroupMetadata.get(targetChatId));
+                    if (gm && gm.participants) {
+                        const pList = gm.participants.getModelsArray ? gm.participants.getModelsArray() : (gm.participants._models || gm.participants);
+                        for (const p of pList) {
+                            const pId = p.id ? (p.id._serialized || p.id.$1 || String(p.id)) : '';
+                            const pUser = p.id ? (p.id.user || '') : '';
+                            const pContact = p.contact || (window.Store && window.Store.Contact && (window.Store.Contact.get(p.id) || (pUser && window.Store.Contact.get(pUser))));
+                            const pName = (pContact && (pContact.name || pContact.pushname || pContact.formattedTitle || pContact.shortName)) || p.pushname || p.name;
+                            if (pName) {
+                                if (pId) participantMap[pId] = pName;
+                                if (pUser) participantMap[pUser] = pName;
+                            }
+                        }
+                    }
+                } catch (e) {}
+
+                try {
+                    if (window.Store && window.Store.Contact) {
+                        const allContacts = window.Store.Contact.getModelsArray ? window.Store.Contact.getModelsArray() : (window.Store.Contact._models || []);
+                        for (const c of allContacts) {
+                            const cName = c.name || c.pushname || c.formattedTitle || c.shortName;
+                            if (cName && c.id) {
+                                const cId = c.id._serialized || c.id.$1 || String(c.id);
+                                const cUser = c.id.user || '';
+                                if (cId) participantMap[cId] = cName;
+                                if (cUser) participantMap[cUser] = cName;
+                            }
+                        }
+                    }
+                } catch (e) {}
+
+                return msgs.map((m) => {
+                    let authorWid = m.author ? (m.author._serialized || m.author.$1 || String(m.author)) : (m.id && m.id.participant ? (m.id.participant._serialized || m.id.participant.$1 || String(m.id.participant)) : (m.from ? (m.from._serialized || String(m.from)) : ''));
+                    let authorUser = m.author && m.author.user ? m.author.user : (m.id && m.id.participant && m.id.participant.user ? m.id.participant.user : '');
+                    
+                    let authorName = participantMap[authorWid] || (authorUser ? participantMap[authorUser] : null);
+                    if (!authorName && window.Store && window.Store.Contact) {
+                        try {
+                            const c = window.Store.Contact.get(authorWid) || (authorUser ? window.Store.Contact.get(authorUser) : null);
+                            if (c) {
+                                authorName = c.name || c.pushname || c.formattedTitle || c.shortName;
+                            }
+                        } catch (e) {}
+                    }
+                    if (!authorName) {
+                        authorName = m.notifyName || (m._data && m._data.notifyName) || (m.sender && (m.sender.name || m.sender.pushname || m.sender.formattedTitle)) || null;
+                    }
+
+                    try {
+                        const model = window.WWebJS.getMessageModel(m);
+                        if (model) {
+                            model.authorName = authorName || model.notifyName;
+                            return model;
+                        }
+                    } catch (e) {}
+
+                    const mId = m.id ? (m.id._serialized || m.id.$1 || (typeof m.id === 'string' ? m.id : m.id.id)) : '';
+                    return {
+                        id: mId,
+                        from: m.from ? (m.from._serialized || String(m.from)) : '',
+                        to: m.to ? (m.to._serialized || String(m.to)) : '',
+                        author: m.author ? (m.author._serialized || String(m.author)) : (m.id && m.id.participant ? (m.id.participant._serialized || String(m.id.participant)) : null),
+                        authorName: authorName,
+                        body: m.body || (m.caption || ''),
+                        type: m.type || 'chat',
+                        timestamp: m.t || m.timestamp || Math.floor(Date.now() / 1000),
+                        fromMe: Boolean(m.id && m.id.fromMe),
+                        hasMedia: Boolean(m.type && m.type !== 'chat')
+                    };
+                }).filter(Boolean);
+            } catch (err) {
+                return [];
+            }
+        }, chatId, limit);
+
+        const formatted = rawMessages.map(m => formatMessage(m)).filter(Boolean);
+        res.json({ messages: formatted });
+    } catch (e) {
+        console.error(`[WhatsApp] Failed to get messages for ${req.params.chatId}:`, e);
+        res.status(500).json({ error: e.message || 'Failed to get messages' });
+    }
+});
+
+// Send a text message to chat
+app.post('/api/chats/:chatId/messages', async (req, res) => {
+    if (clientState !== 'READY' || !client) {
+        return res.status(503).json({ error: 'WhatsApp client is not ready' });
+    }
+    try {
+        const { chatId } = req.params;
+        const { body, quotedMessageId } = req.body;
+        if (!body && !req.body.caption) {
+            return res.status(400).json({ error: 'Message body is required' });
+        }
+        const options = {};
+        if (quotedMessageId) {
+            options.quotedMessageId = quotedMessageId;
+        }
+
+        const msg = await client.sendMessage(chatId, body, options);
+        const formatted = formatMessage(msg);
+        res.json({ success: true, message: formatted });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Send media (image, video, document, audio) to chat
+app.post('/api/chats/:chatId/media', upload.single('file'), async (req, res) => {
+    if (clientState !== 'READY' || !client) {
+        if (req.file && fs.existsSync(req.file.path)) fs.unlink(req.file.path, () => {});
+        return res.status(503).json({ error: 'WhatsApp client is not ready' });
+    }
+    if (!req.file) {
+        return res.status(400).json({ error: 'File is required' });
+    }
+    try {
+        const { chatId } = req.params;
+        const caption = req.body.caption || '';
+        const fileBuffer = fs.readFileSync(req.file.path);
+        const base64Data = fileBuffer.toString('base64');
+        
+        let mimetype = req.body.mimetype || req.file.mimetype;
+        const originalName = req.body.filename || req.file.originalname || '';
+        let ext = (originalName.includes('.') ? originalName.toLowerCase().split('.').pop() : '') || '';
+
+        // Detect MIME-type and extension directly from buffer magic bytes
+        if (fileBuffer.length >= 4) {
+            if (fileBuffer[0] === 0x89 && fileBuffer[1] === 0x50 && fileBuffer[2] === 0x4E && fileBuffer[3] === 0x47) {
+                mimetype = 'image/png';
+                ext = 'png';
+            } else if (fileBuffer[0] === 0xFF && fileBuffer[1] === 0xD8 && fileBuffer[2] === 0xFF) {
+                mimetype = 'image/jpeg';
+                ext = 'jpg';
+            } else if (fileBuffer[0] === 0x47 && fileBuffer[1] === 0x49 && fileBuffer[2] === 0x46 && fileBuffer[3] === 0x38) {
+                mimetype = 'image/gif';
+                ext = 'gif';
+            } else if (fileBuffer[0] === 0x52 && fileBuffer[1] === 0x49 && fileBuffer[2] === 0x46 && fileBuffer[3] === 0x46 && fileBuffer.toString('ascii', 8, 12) === 'WEBP') {
+                mimetype = 'image/webp';
+                ext = 'webp';
+            } else if (fileBuffer[0] === 0x4F && fileBuffer[1] === 0x67 && fileBuffer[2] === 0x67 && fileBuffer[3] === 0x53) {
+                mimetype = 'audio/ogg; codecs=opus';
+                ext = 'ogg';
+            } else if (fileBuffer[0] === 0x25 && fileBuffer[1] === 0x50 && fileBuffer[2] === 0x44 && fileBuffer[3] === 0x46) {
+                mimetype = 'application/pdf';
+                ext = 'pdf';
+            }
+        }
+
+        if (!mimetype || mimetype === 'application/octet-stream' || mimetype === 'text/plain') {
+            if (ext === 'png') mimetype = 'image/png';
+            else if (ext === 'jpg' || ext === 'jpeg') mimetype = 'image/jpeg';
+            else if (ext === 'webp') mimetype = 'image/webp';
+            else if (ext === 'gif') mimetype = 'image/gif';
+            else if (ext === 'ogg' || ext === 'opus') mimetype = 'audio/ogg; codecs=opus';
+            else if (ext === 'mp3') mimetype = 'audio/mp3';
+            else if (ext === 'wav') mimetype = 'audio/wav';
+            else if (ext === 'mp4') mimetype = 'video/mp4';
+            else if (ext === 'pdf') mimetype = 'application/pdf';
+            else mimetype = 'image/png';
+        }
+
+        const isImage = mimetype.startsWith('image/') && mimetype !== 'image/webp';
+        const isAudio = req.body.isAudio === 'true' || req.body.isAudio === true || req.body.sendAudioAsVoice === 'true' || req.body.sendAudioAsVoice === true || mimetype.startsWith('audio/');
+        const isVideo = mimetype.startsWith('video/');
+        const sendAsDoc = req.body.sendMediaAsDocument === 'true' || req.body.sendMediaAsDocument === true;
+
+        const mediaFilename = req.body.filename || req.file.originalname || `media_${Date.now()}.${ext || (isImage ? 'png' : 'dat')}`;
+        const media = new MessageMedia(mimetype, base64Data, mediaFilename);
+
+        const options = { caption };
+        if (isImage && !sendAsDoc) {
+            options.sendMediaAsDocument = false;
+        } else if (sendAsDoc) {
+            options.sendMediaAsDocument = true;
+        }
+        if (isAudio) {
+            options.sendAudioAsVoice = req.body.sendAudioAsVoice === 'true' || req.body.sendAudioAsVoice === true || req.body.isAudio === 'true' || req.body.isAudio === true;
+        }
+        if (req.body.quotedMessageId) {
+            options.quotedMessageId = req.body.quotedMessageId;
+        }
+
+        const msg = await client.sendMessage(chatId, media, options);
+        fs.unlink(req.file.path, () => {});
+        const formatted = formatMessage(msg);
+        res.json({ success: true, message: formatted });
+    } catch (e) {
+        if (req.file && fs.existsSync(req.file.path)) {
+            fs.unlink(req.file.path, () => {});
+        }
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Forward a message to another chat
+app.post('/api/messages/:messageId/forward', async (req, res) => {
+    if (clientState !== 'READY' || !client) {
+        return res.status(503).json({ error: 'WhatsApp client is not ready' });
+    }
+    try {
+        const { messageId } = req.params;
+        const { targetChatId } = req.body;
+        if (!targetChatId) {
+            return res.status(400).json({ error: 'targetChatId is required' });
+        }
+        const msg = await client.getMessageById(messageId);
+        if (!msg) {
+            return res.status(404).json({ error: 'Message not found' });
+        }
+        await msg.forward(targetChatId);
+        res.json({ success: true });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Send a sticker to chat (sendMediaAsSticker: true)
+app.post('/api/chats/:chatId/stickers', async (req, res) => {
+    if (clientState !== 'READY' || !client) {
+        return res.status(503).json({ error: 'WhatsApp client is not ready' });
+    }
+    try {
+        const { chatId } = req.params;
+        const { base64Data, mimetype = 'image/webp' } = req.body;
+        if (!base64Data) {
+            return res.status(400).json({ error: 'base64Data is required' });
+        }
+        const cleanBase64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
+        const media = new MessageMedia(mimetype, cleanBase64, 'sticker.webp');
+        const msg = await client.sendMessage(chatId, media, { sendMediaAsSticker: true });
+        const formatted = formatMessage(msg);
+        res.json({ success: true, message: formatted });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Fetch synced stickers (recent and favorite/starred) from linked WhatsApp session
+app.get('/api/stickers', async (req, res) => {
+    if (clientState !== 'READY' || !client) {
+        return res.status(503).json({ error: 'WhatsApp client is not ready' });
+    }
+    try {
+        const stickers = await client.pupPage.evaluate(async () => {
+            const results = [];
+
+            async function toB64(url) {
+                if (!url) return null;
+                try {
+                    const r = await fetch(url);
+                    const b = await r.blob();
+                    return new Promise((resolve) => {
+                        const reader = new FileReader();
+                        reader.onloadend = () => resolve(reader.result);
+                        reader.readAsDataURL(b);
+                    });
+                } catch (e) {
+                    return null;
+                }
+            }
+
+            try {
+                // 1. Starred / Favorite stickers
+                const favCollection = window.Store?.FavoriteSticker || window.Store?.StickerCollection;
+                if (favCollection) {
+                    const favs = favCollection.getModelsArray ? favCollection.getModelsArray() : (favCollection._models || []);
+                    for (const s of favs) {
+                        const sId = s.id ? (s.id._serialized || String(s.id)) : `fav_${results.length}`;
+                        const mediaUrl = s.mediaData?.renderableUrl || s.url || s.deprecatedMms3Url || null;
+                        const b64 = await toB64(mediaUrl);
+                        results.push({
+                            id: sId,
+                            url: mediaUrl,
+                            base64Data: b64,
+                            mimetype: s.mimetype || 'image/webp',
+                            isStarred: true
+                        });
+                    }
+                }
+
+                // 2. Recent stickers
+                const recentCollection = window.Store?.RecentSticker;
+                if (recentCollection) {
+                    const recents = recentCollection.getModelsArray ? recentCollection.getModelsArray() : (recentCollection._models || []);
+                    for (const s of recents) {
+                        const sId = s.id ? (s.id._serialized || String(s.id)) : `rec_${results.length}`;
+                        if (!results.find(r => r.id === sId)) {
+                            const mediaUrl = s.mediaData?.renderableUrl || s.url || s.deprecatedMms3Url || null;
+                            const b64 = await toB64(mediaUrl);
+                            results.push({
+                                id: sId,
+                                url: mediaUrl,
+                                base64Data: b64,
+                                mimetype: s.mimetype || 'image/webp',
+                                isStarred: false
+                            });
+                        }
+                    }
+                }
+            } catch (e) {}
+            return results;
+        });
+        res.json({ stickers: stickers || [] });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Star a sticker message
+app.post('/api/messages/:messageId/star-sticker', async (req, res) => {
+    if (clientState !== 'READY' || !client) {
+        return res.status(503).json({ error: 'WhatsApp client is not ready' });
+    }
+    try {
+        const { messageId } = req.params;
+        const result = await client.pupPage.evaluate(async (msgId) => {
+            try {
+                let msg = window.Store?.Msg?.get(msgId);
+                if (msg) {
+                    if (window.Store?.FavoriteSticker?.sendStarStickers) {
+                        await window.Store.FavoriteSticker.sendStarStickers([msg]);
+                        return true;
+                    }
+                }
+            } catch (e) {}
+            return false;
+        }, messageId);
+        res.json({ success: true, starred: result });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Download media for a specific message
+app.get('/api/messages/:messageId/media', async (req, res) => {
+    if (clientState !== 'READY' || !client) {
+        return res.status(503).json({ error: 'WhatsApp client is not ready' });
+    }
+    try {
+        const { messageId } = req.params;
+
+        const mediaResult = await client.pupPage.evaluate(async (msgId) => {
+            try {
+                let msg = null;
+                if (window.Store && window.Store.Msg) {
+                    msg = window.Store.Msg.get(msgId);
+                }
+                if (!msg && window.require) {
+                    try {
+                        const collections = window.require('WAWebCollections');
+                        if (collections && collections.Msg) {
+                            msg = collections.Msg.get(msgId) || (await collections.Msg.getMessagesById([msgId]))?.messages?.[0];
+                        }
+                    } catch (e) {}
+                }
+                if (!msg && window.Store && window.Store.Chat) {
+                    const allChats = window.Store.Chat.getModelsArray ? window.Store.Chat.getModelsArray() : (window.Store.Chat._models || []);
+                    for (const c of allChats) {
+                        if (c.msgs) {
+                            const found = (c.msgs.get ? c.msgs.get(msgId) : null) || 
+                                          (c.msgs.getModelsArray ? c.msgs.getModelsArray().find(m => m.id && (m.id._serialized === msgId || m.id.$1 === msgId || m.id.id === msgId)) : null);
+                            if (found) { msg = found; break; }
+                        }
+                    }
+                }
+
+                if (!msg) return null;
+
+                // Check if inline base64 body
+                if (msg.body && (msg.body.startsWith('data:image/') || msg.body.startsWith('data:application/'))) {
+                    const parts = msg.body.split(',');
+                    const mime = parts[0].split(':')[1].split(';')[0];
+                    return {
+                        data: parts[1],
+                        mimetype: mime,
+                        filename: msg.filename || 'media'
+                    };
+                }
+
+                if (msg.mediaData && msg.mediaData.mediaStage !== 'RESOLVED' && msg.downloadMedia) {
+                    try {
+                        await msg.downloadMedia({ downloadEvenIfExpensive: true, rmrReason: 1 });
+                    } catch (e) {}
+                }
+
+                let decrypted = null;
+                if (window.require) {
+                    try {
+                        const dlManager = window.require('WAWebDownloadManager')?.downloadManager;
+                        if (dlManager && dlManager.downloadAndMaybeDecrypt) {
+                            const mockQpl = { addAnnotations: () => mockQpl, addPoint: () => mockQpl };
+                            decrypted = await dlManager.downloadAndMaybeDecrypt({
+                                directPath: msg.directPath,
+                                encFilehash: msg.encFilehash,
+                                filehash: msg.filehash,
+                                mediaKey: msg.mediaKey,
+                                mediaKeyTimestamp: msg.mediaKeyTimestamp,
+                                type: msg.type,
+                                signal: new AbortController().signal,
+                                downloadQpl: mockQpl,
+                            });
+                        }
+                    } catch (e) {}
+                }
+
+                if (decrypted) {
+                    const data = await window.WWebJS.arrayBufferToBase64Async(decrypted);
+                    return {
+                        data,
+                        mimetype: msg.mimetype || (msg.mediaData && msg.mediaData.mimetype) || (msg.type === 'sticker' ? 'image/webp' : 'image/jpeg'),
+                        filename: msg.filename || (msg.mediaData && msg.mediaData.filename)
+                    };
+                }
+
+                // If preview thumbnail exists, fallback to preview
+                if (msg.mediaData && msg.mediaData.preview) {
+                    const prev = msg.mediaData.preview;
+                    let prevData = typeof prev === 'string' ? prev : (prev._b64 || prev.b64 || null);
+                    if (prevData) {
+                        if (prevData.startsWith('data:')) {
+                            prevData = prevData.split(',')[1];
+                        }
+                        return {
+                            data: prevData,
+                            mimetype: 'image/jpeg',
+                            filename: 'preview.jpg'
+                        };
+                    }
+                }
+
+                if (msg.mediaData && msg.mediaData.renderableUrl) {
+                    return {
+                        url: msg.mediaData.renderableUrl,
+                        mimetype: msg.mimetype || msg.mediaData.mimetype || 'image/jpeg',
+                        filename: msg.filename || msg.mediaData.filename
+                    };
+                }
+
+                return null;
+            } catch (e) {
+                return null;
+            }
+        }, messageId);
+
+        if (!mediaResult) {
+            // Fallback to library
+            try {
+                const msg = await client.getMessageById(messageId);
+                if (msg && msg.hasMedia) {
+                    const libMedia = await msg.downloadMedia();
+                    if (libMedia && libMedia.data) {
+                        const buffer = Buffer.from(libMedia.data, 'base64');
+                        res.setHeader('Content-Type', libMedia.mimetype || 'application/octet-stream');
+                        return res.send(buffer);
+                    }
+                }
+            } catch (e) {}
+            return res.status(404).json({ error: 'Failed to download media' });
+        }
+
+        if (mediaResult.data) {
+            const buffer = Buffer.from(mediaResult.data, 'base64');
+            res.setHeader('Content-Type', mediaResult.mimetype || 'application/octet-stream');
+            if (mediaResult.filename) {
+                res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(mediaResult.filename)}"`);
+            }
+            return res.send(buffer);
+        }
+
+        if (mediaResult.url) {
+            return res.redirect(mediaResult.url);
+        }
+
+        res.status(404).json({ error: 'Media not found' });
+    } catch (e) {
+        console.error(`[WhatsApp] Failed to get media for ${req.params.messageId}:`, e);
+        res.status(500).json({ error: e.message || 'Failed to get media' });
+    }
+});
+
+// Mark chat as read / seen
+app.post('/api/chats/:chatId/seen', async (req, res) => {
+    if (clientState !== 'READY' || !client) {
+        return res.status(503).json({ error: 'WhatsApp client is not ready' });
+    }
+    try {
+        const { chatId } = req.params;
+        const chat = await client.getChatById(chatId);
+        if (chat) {
+            await chat.sendSeen();
+        }
+        res.json({ success: true });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Get contact / user profile picture
+app.get('/api/contacts/:contactId/picture', async (req, res) => {
+    if (clientState !== 'READY' || !client) {
+        return res.status(503).json({ error: 'WhatsApp client is not ready' });
+    }
+    try {
+        const { contactId } = req.params;
+        let picUrl = null;
+        try {
+            picUrl = await client.getProfilePicUrl(contactId);
+        } catch (e) {}
+        if (!picUrl) {
+            return res.status(404).json({ error: 'No profile picture' });
+        }
+        res.json({ url: picUrl });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Get chat profile picture
+app.get('/api/chats/:chatId/profile-pic', async (req, res) => {
+    if (clientState !== 'READY' || !client) {
+        return res.status(503).json({ error: 'WhatsApp client is not ready' });
+    }
+    try {
+        const { chatId } = req.params;
+        let picUrl = null;
+        try {
+            picUrl = await client.getProfilePicUrl(chatId);
+        } catch (e) {}
+
+        if (!picUrl) {
+            picUrl = await client.pupPage.evaluate(async (targetId) => {
+                try {
+                    const contact = window.Store?.Contact?.get(targetId) || window.Store?.Chat?.get(targetId)?.contact;
+                    if (contact && contact.profilePicThumbObj) {
+                        return contact.profilePicThumbObj.eurl || null;
+                    }
+                } catch (e) {}
+                return null;
+            }, chatId);
+        }
+
+        if (!picUrl) {
+            return res.status(404).json({ error: 'No profile picture' });
+        }
+        res.json({ url: picUrl });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Stream chat avatar binary JPEG directly
+app.get('/api/chats/:chatId/avatar', async (req, res) => {
+    if (clientState !== 'READY' || !client) {
+        return res.status(503).send('WhatsApp client is not ready');
+    }
+    try {
+        const { chatId } = req.params;
+        let picUrl = null;
+        try {
+            picUrl = await client.getProfilePicUrl(chatId);
+        } catch (e) {}
+
+        if (!picUrl) {
+            picUrl = await client.pupPage.evaluate(async (targetId) => {
+                try {
+                    const contact = window.Store?.Contact?.get(targetId) || window.Store?.Chat?.get(targetId)?.contact;
+                    if (contact && contact.profilePicThumbObj) {
+                        return contact.profilePicThumbObj.eurl || contact.profilePicThumbObj.img || null;
+                    }
+                } catch (e) {}
+                return null;
+            }, chatId);
+        }
+
+        if (!picUrl) {
+            return res.status(404).send('No profile picture');
+        }
+
+        // Fetch inside page context to guarantee authorization & cookies
+        const b64 = await client.pupPage.evaluate(async (url) => {
+            try {
+                const response = await fetch(url);
+                const blob = await response.blob();
+                return new Promise((resolve) => {
+                    const reader = new FileReader();
+                    reader.onloadend = () => resolve(reader.result);
+                    reader.readAsDataURL(blob);
+                });
+            } catch (e) {
+                return null;
+            }
+        }, picUrl);
+
+        if (b64 && b64.includes('base64,')) {
+            const buffer = Buffer.from(b64.split('base64,')[1], 'base64');
+            res.set('Content-Type', 'image/jpeg');
+            res.set('Cache-Control', 'public, max-age=86400');
+            return res.send(buffer);
+        }
+
+        // Fallback: direct node fetch
+        const nodeResp = await fetch(picUrl);
+        if (nodeResp.ok) {
+            const arrayBuf = await nodeResp.arrayBuffer();
+            res.set('Content-Type', 'image/jpeg');
+            return res.send(Buffer.from(arrayBuf));
+        }
+
+        res.status(404).send('Could not fetch avatar data');
+    } catch (e) {
+        res.status(500).send(e.message);
+    }
+});
+
+// Start Express HTTP and WS Server
+server.listen(PORT, HOST, () => {
+    console.log(`=========================================`);
+    console.log(` WhatsQT WhatsApp Server`);
+    console.log(` Running on: http://${HOST}:${PORT}`);
+    console.log(` WebSocket on: ws://${HOST}:${PORT}`);
+    console.log(`=========================================`);
+    initWhatsAppClient();
+});

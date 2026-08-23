@@ -1,0 +1,21 @@
+version: '3.8'
+
+services:
+  whatsqt-server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: whatsqt-server
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - PORT=3000
+      - HOST=0.0.0.0
+      - AUTH_TOKEN= # Set a secret token here if hosting publicly
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    volumes:
+      - ./server/.wwebjs_auth:/app/.wwebjs_auth
+      - ./server/server.js:/app/server.js:ro

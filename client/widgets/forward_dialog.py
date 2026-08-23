@@ -1,0 +1,129 @@
+"""
+Forward Message Dialog for WhatsQT.
+Allows searching and picking a destination chat to forward any message.
+"""
+
+from PyQt6.QtWidgets import (
+    QDialog, QVBoxLayout, QHBoxLayout, QLineEdit,
+    QListWidget, QListWidgetItem, QPushButton, QLabel, QMessageBox
+)
+from PyQt6.QtCore import Qt, QSize
+from PyQt6.QtGui import QIcon
+
+from client.api import api
+
+class ForwardMessageDialog(QDialog):
+    def __init__(self, message_id: str, chats: list, parent=None):
+        super().__init__(parent)
+        self.message_id = message_id
+        self.chats = chats or []
+        self.selected_chat_id = None
+        self.setWindowTitle("Forward Message")
+        self.setFixedSize(380, 460)
+        self.setStyleSheet("""
+            QDialog {
+                background-color: #1a1e24;
+                border: 1px solid #5c4e45;
+                border-radius: 6px;
+            }
+            QLineEdit {
+                background-color: #101418;
+                color: #ffffff;
+                border: 1px solid #333842;
+                border-radius: 4px;
+                padding: 6px 10px;
+                font-size: 9.5pt;
+            }
+            QLineEdit:focus {
+                border-color: #5c4e45;
+            }
+            QListWidget {
+                background-color: #101418;
+                border: 1px solid #2d333b;
+                border-radius: 4px;
+                color: #e0e2e8;
+            }
+            QListWidget::item {
+                padding: 8px;
+                border-bottom: 1px solid #1a1e24;
+            }
+            QListWidget::item:selected {
+                background-color: #5c4e45;
+                color: #ffffff;
+            }
+            QListWidget::item:hover {
+                background-color: #242930;
+            }
+        """)
+        self._init_ui()
+
+    def _init_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
+
+        title = QLabel("Forward Message To:")
+        title.setStyleSheet("font-weight: bold; font-size: 11pt; color: #f9f2ee;")
+        layout.addWidget(title)
+
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("Search contacts or groups...")
+        self.search_edit.textChanged.connect(self._filter_chats)
+        layout.addWidget(self.search_edit)
+
+        self.list_widget = QListWidget()
+        self.list_widget.itemDoubleClicked.connect(self._on_forward)
+        layout.addWidget(self.list_widget)
+
+        self._populate_list(self.chats)
+
+        btn_box = QHBoxLayout()
+        btn_box.addStretch()
+
+        cancel_btn = QPushButton("Cancel")
+        cancel_btn.clicked.connect(self.reject)
+        btn_box.addWidget(cancel_btn)
+
+        self.forward_btn = QPushButton("Forward")
+        self.forward_btn.setStyleSheet("background-color: #5c4e45; color: #ffffff; font-weight: bold; padding: 6px 16px;")
+        self.forward_btn.clicked.connect(self._on_forward)
+        btn_box.addWidget(self.forward_btn)
+
+        layout.addLayout(btn_box)
+
+    def _populate_list(self, chats: list):
+        self.list_widget.clear()
+        for c in chats:
+            name = c.get("name") or c.get("id") or "Unknown"
+            is_group = c.get("isGroup", False)
+            item = QListWidgetItem(f"{'[Group] ' if is_group else ''}{name}")
+            item.setData(Qt.ItemDataRole.UserRole, c.get("id"))
+            self.list_widget.addItem(item)
+
+    def _filter_chats(self, text: str):
+        query = text.strip().lower()
+        if not query:
+            self._populate_list(self.chats)
+            return
+        filtered = [c for c in self.chats if query in (c.get("name") or "").lower() or query in (c.get("id") or "").lower()]
+        self._populate_list(filtered)
+
+    def _on_forward(self):
+        curr = self.list_widget.currentItem()
+        if not curr:
+            QMessageBox.warning(self, "Select Chat", "Please select a chat to forward to.")
+            return
+        target_id = curr.data(Qt.ItemDataRole.UserRole)
+        if not target_id:
+            return
+
+        self.forward_btn.setEnabled(False)
+        self.forward_btn.setText("Forwarding...")
+        try:
+            api.forward_message(self.message_id, target_id)
+            QMessageBox.information(self, "Forwarded", "Message forwarded successfully!")
+            self.accept()
+        except Exception as e:
+            self.forward_btn.setEnabled(True)
+            self.forward_btn.setText("Forward")
+            QMessageBox.critical(self, "Error", f"Failed to forward message:\n{e}")

@@ -1,0 +1,11 @@
+client/
+.git
+.gitignore
+README.md
+install.sh
+run-client.sh
+run-server.sh
+server/.wwebjs_auth
+server/.wwebjs_cache
+server/.temp_uploads
+server/node_modules
