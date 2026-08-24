@@ -432,11 +432,40 @@ class WhatsQTMainWindow(QMainWindow):
         self.chat_view.all_chats = chats
         self._render_chat_list()
 
+    def _get_chat_sort_key(self, chat: dict):
+        is_pinned = 1 if chat.get("pinned") else 0
+        ts = chat.get("timestamp") or 0
+        if isinstance(ts, str):
+            try:
+                ts = float(ts)
+            except Exception:
+                ts = 0
+        if ts > 10000000000:
+            ts = ts / 1000.0
+
+        last_msg = chat.get("lastMessage")
+        if last_msg and isinstance(last_msg, dict):
+            msg_ts = last_msg.get("timestamp") or 0
+            if isinstance(msg_ts, str):
+                try:
+                    msg_ts = float(msg_ts)
+                except Exception:
+                    msg_ts = 0
+            if msg_ts > 10000000000:
+                msg_ts = msg_ts / 1000.0
+            if msg_ts > ts:
+                ts = msg_ts
+
+        return (is_pinned, ts)
+
     def _render_chat_list(self):
         query = self.search_edit.text().strip().lower()
 
-        # If query or filter is active, do a filtered render
-        current_chat_ids = set()
+        # Sort chats: Pinned first, then newest timestamp descending
+        self.chats_data.sort(key=self._get_chat_sort_key, reverse=True)
+
+        # Filter for query and category
+        visible_chats = []
         for chat in self.chats_data:
             chat_id = chat.get("id")
             if not chat_id:
@@ -444,37 +473,36 @@ class WhatsQTMainWindow(QMainWindow):
 
             name = chat.get("name", "")
             if query and query not in name.lower():
-                if chat_id in self.chat_items_map:
-                    item, _, _ = self.chat_items_map[chat_id]
-                    item.setHidden(True)
                 continue
 
             if self.active_filter == "unread" and chat.get("unreadCount", 0) == 0:
-                if chat_id in self.chat_items_map:
-                    item, _, _ = self.chat_items_map[chat_id]
-                    item.setHidden(True)
                 continue
             if self.active_filter == "groups" and not chat.get("isGroup", False):
-                if chat_id in self.chat_items_map:
-                    item, _, _ = self.chat_items_map[chat_id]
-                    item.setHidden(True)
                 continue
 
-            current_chat_ids.add(chat_id)
+            visible_chats.append(chat)
 
-            if chat_id in self.chat_items_map:
-                item, widget, _ = self.chat_items_map[chat_id]
-                item.setHidden(False)
-                widget.update_data(chat)
-                self.chat_items_map[chat_id] = (item, widget, chat)
-            else:
-                item = QListWidgetItem(self.chat_list)
-                widget = ChatItemWidget(chat)
-                item.setSizeHint(QSize(280, 56))
-                item.setData(Qt.ItemDataRole.UserRole, chat_id)
-                self.chat_list.addItem(item)
-                self.chat_list.setItemWidget(item, widget)
-                self.chat_items_map[chat_id] = (item, widget, chat)
+        self.chat_list.setUpdatesEnabled(False)
+        selected_cid = None
+        current_item = self.chat_list.currentItem()
+        if current_item:
+            selected_cid = current_item.data(Qt.ItemDataRole.UserRole)
+
+        self.chat_list.clear()
+        self.chat_items_map.clear()
+
+        for chat in visible_chats:
+            chat_id = chat.get("id")
+            item = QListWidgetItem(self.chat_list)
+            item.setSizeHint(QSize(280, 56))
+            item.setData(Qt.ItemDataRole.UserRole, chat_id)
+            widget = ChatItemWidget(chat)
+            self.chat_list.setItemWidget(item, widget)
+            self.chat_items_map[chat_id] = (item, widget, chat)
+            if selected_cid and chat_id == selected_cid:
+                self.chat_list.setCurrentItem(item)
+
+        self.chat_list.setUpdatesEnabled(True)
 
     def _on_search_text_changed(self, text: str):
         self._render_chat_list()
@@ -501,24 +529,96 @@ class WhatsQTMainWindow(QMainWindow):
             self.chat_view.load_chat(chat_data)
             self.stacked_widget.setCurrentWidget(self.chat_view)
 
+    def _update_chat_with_message(self, chat_id: str, msg: dict):
+        if not chat_id:
+            return
+        msg_ts = msg.get("timestamp") or int(time.time())
+        if isinstance(msg_ts, str):
+            try:
+                msg_ts = float(msg_ts)
+            except Exception:
+                msg_ts = time.time()
+        if msg_ts > 10000000000:
+            msg_ts = msg_ts / 1000.0
+
+        last_msg_summary = {
+            "id": msg.get("id"),
+            "body": msg.get("body") or msg.get("caption") or "",
+            "type": msg.get("type", "chat"),
+            "timestamp": int(msg_ts),
+            "fromMe": bool(msg.get("fromMe")),
+            "ack": msg.get("ack", 0)
+        }
+
+        found = False
+        for chat in self.chats_data:
+            cid = chat.get("id")
+            if cid == chat_id or (cid and chat_id and (cid.split("@")[0] == chat_id.split("@")[0])):
+                chat["lastMessage"] = last_msg_summary
+                chat["timestamp"] = int(msg_ts)
+                if not msg.get("fromMe"):
+                    is_active = (self.chat_view and self.chat_view.active_chat and self.chat_view.active_chat.get("id") == cid)
+                    if not is_active:
+                        chat["unreadCount"] = chat.get("unreadCount", 0) + 1
+                found = True
+                break
+
+        if not found:
+            new_chat = {
+                "id": chat_id,
+                "name": msg.get("authorName") or safe_extract_user(chat_id) or "Contact",
+                "isGroup": chat_id.endswith("@g.us"),
+                "unreadCount": 0 if msg.get("fromMe") else 1,
+                "timestamp": int(msg_ts),
+                "pinned": False,
+                "archived": False,
+                "lastMessage": last_msg_summary
+            }
+            self.chats_data.insert(0, new_chat)
+
+        self._render_chat_list()
+
     def _on_message_received(self, msg: dict):
         chat_id = msg.get("from")
         if msg.get("fromMe"):
             chat_id = msg.get("to")
 
         # Update active chat view if open
-        if self.stacked_widget.currentWidget() == self.chat_view:
-            self.chat_view.append_message(msg)
+        if self.stacked_widget.currentWidget() == self.chat_view and self.chat_view.active_chat:
+            active_id = self.chat_view.active_chat.get("id")
+            if active_id and (active_id == chat_id or active_id.split("@")[0] == str(chat_id).split("@")[0]):
+                self.chat_view.append_message(msg)
 
         # Show desktop notification & sound
         if config.enable_notifications and not msg.get("fromMe"):
             body = msg.get("body") or f"[{msg.get('type', 'Media')}]"
             sender = msg.get("authorName") or safe_extract_user(msg.get("from"))
-            self.tray_icon.showMessage(f"Message from {sender}", body, QSystemTrayIcon.MessageIcon.Information, 4000)
+            self._send_desktop_notification(f"Message from {sender}", body)
             self._play_notification_sound()
 
-        # Update chat list summary quietly
-        self._load_chats()
+        # Update and re-sort chat list instantly
+        self._update_chat_with_message(chat_id, msg)
+
+    def _on_own_message_sent(self, msg: dict):
+        chat_id = msg.get("to") or (self.chat_view.active_chat.get("id") if self.chat_view.active_chat else None)
+        if chat_id:
+            self._update_chat_with_message(chat_id, msg)
+
+    def _send_desktop_notification(self, title: str, body: str):
+        import subprocess, shutil, os
+        # 1. Direct FreeDesktop notify-send (connects directly to Dunst / LXDE daemon with dark styling & icon)
+        if shutil.which("notify-send"):
+            try:
+                icon_path = os.path.abspath("assets/whatsqt.png")
+                cmd = ["notify-send", "-a", "WhatsQT", "-i", icon_path, title, body]
+                subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return
+            except Exception:
+                pass
+
+        # 2. Fallback to Qt Tray showMessage
+        if hasattr(self, "tray_icon") and self.tray_icon:
+            self.tray_icon.showMessage(title, body, QSystemTrayIcon.MessageIcon.Information, 4000)
 
     def _play_notification_sound(self):
         import subprocess, shutil, os

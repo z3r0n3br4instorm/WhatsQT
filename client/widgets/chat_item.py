@@ -158,7 +158,13 @@ class ChatItemWidget(QWidget):
         self.name_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         top_row.addWidget(self.name_label, 1)
 
-        self.time_label = QLabel(self._format_timestamp(self.chat_data.get("timestamp")))
+        last_msg = self.chat_data.get("lastMessage")
+        ts = self.chat_data.get("timestamp") or 0
+        if last_msg and isinstance(last_msg, dict) and last_msg.get("timestamp"):
+            if last_msg.get("timestamp") > ts:
+                ts = last_msg.get("timestamp")
+
+        self.time_label = QLabel(self._format_timestamp(ts))
         self.time_label.setStyleSheet("color: #8c929a; font-size: 8pt; white-space: nowrap;")
         self.time_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         top_row.addWidget(self.time_label, 0)
@@ -168,7 +174,7 @@ class ChatItemWidget(QWidget):
         bot_row = QHBoxLayout()
         bot_row.setSpacing(6)
 
-        last_msg_text = self._format_last_msg(self.chat_data.get("lastMessage"))
+        last_msg_text = self._format_last_msg(last_msg)
         self.msg_label = QLabel(last_msg_text)
         self.msg_label.setStyleSheet("color: #919191; font-size: 9pt;")
         self.msg_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -212,8 +218,15 @@ class ChatItemWidget(QWidget):
         name = chat_data.get("name", "Unknown")
         self.avatar.set_name(name)
         self.name_label.setText(name)
-        self.time_label.setText(self._format_timestamp(chat_data.get("timestamp")))
-        self.msg_label.setText(self._format_last_msg(chat_data.get("lastMessage")))
+        
+        last_msg = chat_data.get("lastMessage")
+        ts = chat_data.get("timestamp") or 0
+        if last_msg and isinstance(last_msg, dict) and last_msg.get("timestamp"):
+            if last_msg.get("timestamp") > ts:
+                ts = last_msg.get("timestamp")
+
+        self.time_label.setText(self._format_timestamp(ts))
+        self.msg_label.setText(self._format_last_msg(last_msg))
         unread = chat_data.get("unreadCount", 0)
         self.unread_label.setText(str(unread) if unread > 0 else "")
         self.unread_label.setVisible(unread > 0)
@@ -223,14 +236,16 @@ class ChatItemWidget(QWidget):
         if not ts:
             return ""
         try:
-            # WhatsApp timestamp in seconds
-            dt = datetime.fromtimestamp(ts)
+            val = float(ts)
+            if val > 10000000000:
+                val = val / 1000.0
+            dt = datetime.fromtimestamp(val)
             now = datetime.now()
             if dt.date() == now.date():
                 return dt.strftime("%I:%M %p").lstrip("0")
             elif (now.date() - dt.date()).days == 1:
                 return "Yesterday"
-            elif (now.date() - dt.date()).days < 7:
+            elif 0 < (now.date() - dt.date()).days < 7:
                 return dt.strftime("%a")
             else:
                 return dt.strftime("%d/%m/%y")

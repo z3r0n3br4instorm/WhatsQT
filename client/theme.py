@@ -268,13 +268,15 @@ QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
     width: 0px;
 }
 
-/* Tooltips */
-QToolTip {
+/* Tooltips & Balloon Notifications */
+QToolTip, QBalloonTip, QWidget#QBalloonTip, QLabel#qballoon_tip {
     background-color: #1d2024;
-    color: #e0e2e8;
+    color: #f0f2f5;
     border: 1px solid #5c4e45;
-    padding: 4px 8px;
-    border-radius: 2px;
+    padding: 6px 10px;
+    border-radius: 4px;
+    font-family: 'Fira Sans', sans-serif;
+    font-size: 9.5pt;
 }
 
 /* Labels */

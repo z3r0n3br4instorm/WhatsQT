@@ -468,15 +468,19 @@ app.get('/api/chats', async (req, res) => {
                                 };
                             }
                         }
+                        const msgTs = lastMsg ? (lastMsg.timestamp || 0) : 0;
+                        const chatTs = Math.max(c.t || 0, c.conversationTimestamp || 0, msgTs);
+                        const isPinned = Boolean(c.pin || c.pinned || (c.attributes && c.attributes.pin));
                         const isGrp = Boolean(c.isGroup || (c.id && (String(c.id).endsWith('@g.us') || (c.id._serialized && c.id._serialized.endsWith('@g.us')))));
+
                         return {
                             id: c.id ? (c.id._serialized || String(c.id)) : '',
                             name: c.name || c.formattedTitle || (c.contact ? (c.contact.name || c.contact.pushname) : (c.id && c.id.user ? c.id.user : 'Unknown')),
                             isGroup: isGrp,
                             isReadOnly: Boolean(c.isReadOnly),
                             unreadCount: c.unreadCount || 0,
-                            timestamp: c.t || (lastMsg ? lastMsg.timestamp : 0),
-                            pinned: Boolean(c.pin || c.pinned),
+                            timestamp: chatTs,
+                            pinned: isPinned,
                             archived: Boolean(c.archive || c.archived),
                             isMuted: Boolean(c.mute && c.mute.expiration !== 0),
                             lastMessage: lastMsg,
@@ -492,14 +496,24 @@ app.get('/api/chats', async (req, res) => {
         }
 
         if (rawChats && rawChats.length > 0) {
-            rawChats.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+            rawChats.sort((a, b) => {
+                if (Boolean(a.pinned) !== Boolean(b.pinned)) {
+                    return a.pinned ? -1 : 1;
+                }
+                return (b.timestamp || 0) - (a.timestamp || 0);
+            });
             return res.json({ chats: rawChats });
         }
 
         // Fallback to library getChats
         const chats = await client.getChats();
         const formattedList = chats.map(chat => formatChat(chat)).filter(Boolean);
-        formattedList.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        formattedList.sort((a, b) => {
+            if (Boolean(a.pinned) !== Boolean(b.pinned)) {
+                return a.pinned ? -1 : 1;
+            }
+            return (b.timestamp || 0) - (a.timestamp || 0);
+        });
         res.json({ chats: formattedList });
     } catch (e) {
         console.error('[WhatsApp] Failed to get chats:', e);
