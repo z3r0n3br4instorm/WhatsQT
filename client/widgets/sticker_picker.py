@@ -274,3 +274,19 @@ class StickerPickerPopover(QDialog):
     def _on_sticker_clicked(self, sticker_info: dict):
         self.sticker_selected.emit(sticker_info)
         self.close()
+
+    def closeEvent(self, event):
+        event.accept()
+        if self.parent():
+            top = self.parent().window()
+            if top and top.isVisible():
+                top.raise_()
+                top.activateWindow()
+
+    def done(self, r):
+        super().done(r)
+        if self.parent():
+            top = self.parent().window()
+            if top and top.isVisible():
+                top.raise_()
+                top.activateWindow()

@@ -218,11 +218,9 @@ class QRView(QWidget):
         self.qr_display.set_qr(qr_raw, qr_data_url)
 
     def _restart_session(self):
-        try:
-            api.request_restart()
-            QMessageBox.information(self, "Restarting", "Restarting WhatsApp Web backend session. Please wait...")
-        except Exception as e:
-            QMessageBox.critical(self, "Error", f"Failed to restart session:\n{e}")
+        from client.thread_utils import run_in_background
+        run_in_background(api.request_restart)
+        QMessageBox.information(self, "Restarting", "Restarting WhatsApp Web backend session. Please wait...")
 
     def _request_pairing_code(self):
         phone = self.phone_input.text().strip()

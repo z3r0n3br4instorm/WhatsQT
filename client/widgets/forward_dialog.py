@@ -11,6 +11,7 @@ from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtGui import QIcon
 
 from client.api import api
+from client.utils import display_name
 
 class ForwardMessageDialog(QDialog):
     def __init__(self, message_id: str, chats: list, parent=None):
@@ -94,10 +95,11 @@ class ForwardMessageDialog(QDialog):
     def _populate_list(self, chats: list):
         self.list_widget.clear()
         for c in chats:
-            name = c.get("name") or c.get("id") or "Unknown"
+            name = display_name(c)
             is_group = c.get("isGroup", False)
             item = QListWidgetItem(f"{'[Group] ' if is_group else ''}{name}")
             item.setData(Qt.ItemDataRole.UserRole, c.get("id"))
+            item.setToolTip(str(c.get("id") or ""))
             self.list_widget.addItem(item)
 
     def _filter_chats(self, text: str):
@@ -105,7 +107,10 @@ class ForwardMessageDialog(QDialog):
         if not query:
             self._populate_list(self.chats)
             return
-        filtered = [c for c in self.chats if query in (c.get("name") or "").lower() or query in (c.get("id") or "").lower()]
+        filtered = [
+            c for c in self.chats
+            if query in display_name(c).lower() or query in str(c.get("id") or "").lower()
+        ]
         self._populate_list(filtered)
 
     def _on_forward(self):
@@ -119,11 +124,33 @@ class ForwardMessageDialog(QDialog):
 
         self.forward_btn.setEnabled(False)
         self.forward_btn.setText("Forwarding...")
-        try:
-            api.forward_message(self.message_id, target_id)
+        from client.thread_utils import run_in_background
+        def _task():
+            return api.forward_message(self.message_id, target_id)
+
+        def _on_ok(_):
             QMessageBox.information(self, "Forwarded", "Message forwarded successfully!")
             self.accept()
-        except Exception as e:
+
+        def _on_err(err):
             self.forward_btn.setEnabled(True)
             self.forward_btn.setText("Forward")
-            QMessageBox.critical(self, "Error", f"Failed to forward message:\n{e}")
+            QMessageBox.critical(self, "Error", f"Failed to forward message:\n{err}")
+
+        run_in_background(_task, on_success=_on_ok, on_error=_on_err)
+
+    def closeEvent(self, event):
+        event.accept()
+        if self.parent():
+            top = self.parent().window()
+            if top and top.isVisible():
+                top.raise_()
+                top.activateWindow()
+
+    def done(self, r):
+        super().done(r)
+        if self.parent():
+            top = self.parent().window()
+            if top and top.isVisible():
+                top.raise_()
+                top.activateWindow()

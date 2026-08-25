@@ -14,6 +14,7 @@ from PyQt6.QtGui import QKeyEvent, QIcon, QPixmap, QImage, QCursor
 from client.api import api
 from client.widgets.chat_item import AvatarWidget
 from client.widgets.message_bubble import MessageBubble
+from client.utils import safe_extract_user, display_name, sender_label
 
 import os
 import time
@@ -99,17 +100,6 @@ class MessagesLoaderThread(QThread):
             self.error_occurred.emit(str(e), self.chat_id)
 
 
-def safe_extract_user(val) -> str:
-    if not val:
-        return ""
-    if isinstance(val, dict):
-        return str(val.get("user") or val.get("_serialized") or "")
-    val_str = str(val)
-    if "@" in val_str:
-        return val_str.split("@")[0]
-    return val_str
-
-
 class ImagePasteDialog(QDialog):
     def __init__(self, file_path: str, default_caption: str = "", parent=None):
         super().__init__(parent)
@@ -174,6 +164,22 @@ class ImagePasteDialog(QDialog):
 
     def get_caption(self) -> str:
         return self.caption_edit.text().strip()
+
+    def closeEvent(self, event):
+        event.accept()
+        if self.parent():
+            top = self.parent().window()
+            if top and top.isVisible():
+                top.raise_()
+                top.activateWindow()
+
+    def done(self, r):
+        super().done(r)
+        if self.parent():
+            top = self.parent().window()
+            if top and top.isVisible():
+                top.raise_()
+                top.activateWindow()
 
 
 class ChatInputEdit(QTextEdit):
@@ -526,14 +532,15 @@ class ChatView(QWidget):
         main_layout.addWidget(self.input_frame)
 
     def load_chat(self, chat_data: dict):
+        chat_id = chat_data.get("id")
+        if not chat_id or chat_id == "status@broadcast" or chat_id.endswith("@broadcast"):
+            return
         self.active_chat = chat_data
-        name = chat_data.get("name", "Unknown")
+        name = display_name(chat_data)
         is_group = chat_data.get("isGroup", False)
         self.avatar.set_name(name)
         self.avatar.is_group = is_group
-        chat_id = chat_data.get("id")
-        if chat_id:
-            self.avatar.load_avatar(chat_id)
+        self.avatar.load_avatar(chat_id)
         self.contact_name_lbl.setText(name)
         self.contact_status_lbl.setText("Group" if is_group else "Online")
         self.clear_reply()
@@ -563,6 +570,8 @@ class ChatView(QWidget):
         if not self.active_chat:
             return
         chat_id = self.active_chat.get("id")
+        if not chat_id or chat_id == "status@broadcast" or chat_id.endswith("@broadcast"):
+            return
         from client.thread_utils import safe_start_thread
         self._msg_loader = MessagesLoaderThread(chat_id, limit=50)
         self._msg_loader.messages_loaded.connect(self._on_messages_loaded)
@@ -733,9 +742,15 @@ class ChatView(QWidget):
     def _on_image_pasted(self, file_path: str):
         if not self.active_chat or not file_path:
             return
+        top_window = self.window()
         current_caption = self.input_edit.toPlainText().strip()
-        dlg = ImagePasteDialog(file_path, default_caption=current_caption, parent=self)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
+        dlg = ImagePasteDialog(file_path, default_caption=current_caption, parent=top_window)
+        res = dlg.exec()
+        if top_window and top_window.isVisible():
+            top_window.raise_()
+            top_window.activateWindow()
+
+        if res == QDialog.DialogCode.Accepted:
             caption = dlg.get_caption()
             quoted_id = self.reply_to_msg.get("id") if self.reply_to_msg else None
             quoted_copy = dict(self.reply_to_msg) if self.reply_to_msg else None
@@ -771,7 +786,7 @@ class ChatView(QWidget):
             def _on_sent_fail(err):
                 self.loading_bar.setVisible(False)
                 self.update_message_ack(temp_id, -1)
-                QMessageBox.warning(self, "Send Failed", f"Could not send pasted image:\n{err}")
+                QMessageBox.warning(self.window(), "Send Failed", f"Could not send pasted image:\n{err}")
 
             sender.sent.connect(_on_sent_ok)
             sender.failed.connect(_on_sent_fail)
@@ -825,7 +840,7 @@ class ChatView(QWidget):
         from client.thread_utils import safe_start_thread
         sender = MessageSenderThread(chat_id, text, quoted_id)
         sender.sent.connect(lambda real_msg: self._on_message_sent(temp_id, real_msg))
-        sender.failed.connect(lambda err: QMessageBox.warning(self, "Send Failed", f"Could not send message:\n{err}"))
+        sender.failed.connect(lambda err: QMessageBox.warning(self.window(), "Send Failed", f"Could not send message:\n{err}"))
         safe_start_thread(sender)
 
     def _on_message_sent(self, temp_id: str, real_msg: dict):
@@ -852,10 +867,15 @@ class ChatView(QWidget):
     def _attach_file(self):
         if not self.active_chat:
             return
+        top_window = self.window()
         file_path, _ = QFileDialog.getOpenFileName(
-            self, "Choose File to Send", "",
+            top_window, "Choose File to Send", "",
             "All Supported Files (*.jpg *.jpeg *.png *.webp *.gif *.pdf *.doc *.docx *.mp3 *.ogg *.mp4 *.zip);;All Files (*)"
         )
+        if top_window and top_window.isVisible():
+            top_window.raise_()
+            top_window.activateWindow()
+
         if not file_path:
             return
 
@@ -898,7 +918,7 @@ class ChatView(QWidget):
         def _on_attach_fail(err):
             self.loading_bar.setVisible(False)
             self.update_message_ack(temp_id, -1)
-            QMessageBox.warning(self, "Upload Failed", f"Could not send media:\n{err}")
+            QMessageBox.warning(self.window(), "Upload Failed", f"Could not send media:\n{err}")
 
         sender.sent.connect(_on_attach_ok)
         sender.failed.connect(_on_attach_fail)
@@ -906,7 +926,7 @@ class ChatView(QWidget):
 
     def set_reply_to(self, msg: dict):
         self.reply_to_msg = msg
-        sender = "You" if msg.get("fromMe") else (msg.get("authorName") or safe_extract_user(msg.get("from")))
+        sender = "You" if msg.get("fromMe") else sender_label(msg, fallback="Contact")
         body = msg.get("body", "[Media]")
         if len(body) > 40:
             body = body[:40] + "..."
@@ -922,9 +942,13 @@ class ChatView(QWidget):
         msg_id = msg_data.get("id")
         if not msg_id:
             return
+        top_window = self.window()
         from client.widgets.forward_dialog import ForwardMessageDialog
-        dlg = ForwardMessageDialog(msg_id, getattr(self, "all_chats", []), parent=self)
+        dlg = ForwardMessageDialog(msg_id, getattr(self, "all_chats", []), parent=top_window)
         dlg.exec()
+        if top_window and top_window.isVisible():
+            top_window.raise_()
+            top_window.activateWindow()
 
     def _toggle_voice_recording(self):
         if not self.active_chat:

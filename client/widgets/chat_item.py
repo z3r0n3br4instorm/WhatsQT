@@ -1,27 +1,27 @@
 import requests
+from collections import deque
 from datetime import datetime
 from PyQt6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QLabel, QSizePolicy
-from PyQt6.QtCore import Qt, QSize, QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QSize, QObject, QThread, pyqtSignal
 from PyQt6.QtGui import QPainter, QBrush, QColor, QFont, QPen, QPixmap, QPainterPath
 
-_AVATAR_CACHE = {}
+from client.utils import safe_extract_user, display_name
 
-def clear_avatar_cache():
-    global _AVATAR_CACHE
-    _AVATAR_CACHE.clear()
+# Avatar loading is shared and bounded. Every chat row used to start its own
+# download thread on every re-render, and failures were never remembered, so a
+# few hundred concurrent HTTP threads could pile up and take the app down.
+MAX_CONCURRENT_AVATARS = 6
+
 
 class AvatarDownloaderThread(QThread):
-    avatar_loaded = pyqtSignal(bytes, str) # data, chat_id
+    avatar_loaded = pyqtSignal(bytes, str)  # data, chat_id
+    avatar_missing = pyqtSignal(str)        # chat_id
 
-    def __init__(self, chat_id: str, force_reload: bool = False, parent=None):
+    def __init__(self, chat_id: str, parent=None):
         super().__init__(parent)
         self.chat_id = chat_id
-        self.force_reload = force_reload
 
     def run(self):
-        if not self.force_reload and self.chat_id in _AVATAR_CACHE:
-            self.avatar_loaded.emit(_AVATAR_CACHE[self.chat_id], self.chat_id)
-            return
         try:
             from client.config import config
             headers = {}
@@ -30,10 +30,9 @@ class AvatarDownloaderThread(QThread):
             # 1. Try direct avatar stream endpoint
             res = requests.get(f"{config.host_url}/api/chats/{self.chat_id}/avatar", headers=headers, timeout=6)
             if res.status_code == 200 and res.content and len(res.content) > 100:
-                _AVATAR_CACHE[self.chat_id] = res.content
                 self.avatar_loaded.emit(res.content, self.chat_id)
                 return
-            
+
             # 2. Fallback to profile-pic URL
             res2 = requests.get(f"{config.host_url}/api/chats/{self.chat_id}/profile-pic", headers=headers, timeout=5)
             if res2.status_code == 200:
@@ -41,19 +40,107 @@ class AvatarDownloaderThread(QThread):
                 if pic_url:
                     img_res = requests.get(pic_url, timeout=5)
                     if img_res.status_code == 200 and img_res.content:
-                        _AVATAR_CACHE[self.chat_id] = img_res.content
                         self.avatar_loaded.emit(img_res.content, self.chat_id)
+                        return
         except Exception:
             pass
+        self.avatar_missing.emit(self.chat_id)
+
+
+class _AvatarFetcher(QObject):
+    """
+    One download per chat, at most MAX_CONCURRENT_AVATARS at a time, with both
+    hits and misses remembered so re-renders cost nothing.
+    """
+
+    avatar_ready = pyqtSignal(str, bytes)  # chat_id, image data
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._cache = {}        # chat_id -> image bytes
+        self._missing = set()   # chats known to have no avatar
+        self._inflight = {}     # chat_id -> AvatarDownloaderThread
+        self._queue = deque()
+        self._queued = set()
+
+    def cached(self, chat_id: str):
+        return self._cache.get(chat_id)
+
+    def request(self, chat_id: str, force: bool = False):
+        """Returns cached bytes immediately, or queues a download and returns None."""
+        if not chat_id:
+            return None
+        if force:
+            self._cache.pop(chat_id, None)
+            self._missing.discard(chat_id)
+
+        data = self._cache.get(chat_id)
+        if data is not None:
+            return data
+        if chat_id in self._missing or chat_id in self._inflight or chat_id in self._queued:
+            return None
+
+        self._queue.append(chat_id)
+        self._queued.add(chat_id)
+        self._pump()
+        return None
+
+    def _pump(self):
+        from client.thread_utils import safe_start_thread
+        while self._queue and len(self._inflight) < MAX_CONCURRENT_AVATARS:
+            chat_id = self._queue.popleft()
+            self._queued.discard(chat_id)
+            if chat_id in self._inflight or chat_id in self._cache:
+                continue
+            # Deliberately unparented: a QThread destroyed with its parent
+            # widget while still running aborts the process.
+            thread = AvatarDownloaderThread(chat_id)
+            thread.avatar_loaded.connect(self._on_loaded)
+            thread.avatar_missing.connect(self._missing.add)
+            thread.finished.connect(lambda cid=chat_id: self._on_done(cid))
+            self._inflight[chat_id] = thread
+            safe_start_thread(thread)
+
+    def _on_loaded(self, data: bytes, chat_id: str):
+        self._cache[chat_id] = data
+        self._missing.discard(chat_id)
+        self.avatar_ready.emit(chat_id, data)
+
+    def _on_done(self, chat_id: str):
+        self._inflight.pop(chat_id, None)
+        self._pump()
+
+    def clear(self):
+        self._cache.clear()
+        self._missing.clear()
+
+
+_FETCHER = None
+
+
+def avatar_fetcher() -> _AvatarFetcher:
+    """Created on first use, so it never predates the QApplication."""
+    global _FETCHER
+    if _FETCHER is None:
+        _FETCHER = _AvatarFetcher()
+    return _FETCHER
+
+
+def clear_avatar_cache():
+    avatar_fetcher().clear()
 
 
 class AvatarWidget(QWidget):
-    def __init__(self, name: str = "", is_group: bool = False, parent=None):
+    def __init__(self, name: str = "", is_group: bool = False, parent=None, colour_seed: str = ""):
         super().__init__(parent)
         self.name = name
         self.is_group = is_group
+        # Colour is keyed off this rather than the name, so contacts whose name
+        # could not be resolved still get distinct avatars.
+        self.colour_seed = colour_seed
         self.pixmap = None
-        self._thread = None
+        self._chat_id = ""
+        self._fetcher_connected = False
         self.setFixedSize(42, 42)
 
     def set_name(self, name: str):
@@ -67,17 +154,27 @@ class AvatarWidget(QWidget):
     def load_avatar(self, chat_id: str, force_reload: bool = False):
         if not chat_id:
             return
-        if not force_reload and chat_id in _AVATAR_CACHE:
-            pix = QPixmap()
-            if pix.loadFromData(_AVATAR_CACHE[chat_id]):
-                self.set_pixmap(pix)
-            return
-        from client.thread_utils import safe_start_thread
-        self._thread = AvatarDownloaderThread(chat_id, force_reload=force_reload, parent=self)
-        self._thread.avatar_loaded.connect(self._on_avatar_data)
-        safe_start_thread(self._thread)
+        self._chat_id = chat_id
 
-    def _on_avatar_data(self, data: bytes, chat_id: str):
+        fetcher = avatar_fetcher()
+        if not self._fetcher_connected:
+            # Qt drops this connection automatically when the widget dies, so a
+            # late download can never reach a destroyed row.
+            fetcher.avatar_ready.connect(self._on_fetch_ready)
+            self._fetcher_connected = True
+
+        if not force_reload and self.pixmap and not self.pixmap.isNull():
+            return
+
+        data = fetcher.request(chat_id, force=force_reload)
+        if data is not None:
+            self._apply_avatar(data)
+
+    def _on_fetch_ready(self, chat_id: str, data: bytes):
+        if chat_id == self._chat_id:
+            self._apply_avatar(data)
+
+    def _apply_avatar(self, data: bytes):
         pix = QPixmap()
         if pix.loadFromData(data):
             self.set_pixmap(pix)
@@ -101,7 +198,8 @@ class AvatarWidget(QWidget):
             QColor("#888a85"), # Gray
             QColor("#c4a000"), # Gold
         ]
-        val = sum(ord(c) for c in self.name) if self.name else 0
+        seed = self.colour_seed or self.name
+        val = sum(ord(c) for c in seed) if seed else 0
         return palette[val % len(palette)]
 
     def paintEvent(self, event):
@@ -130,7 +228,6 @@ class ChatItemWidget(QWidget):
     def __init__(self, chat_data: dict, parent=None):
         super().__init__(parent)
         self.chat_data = chat_data
-        self._avatar_thread = None
         self._init_ui()
 
     def _init_ui(self):
@@ -139,9 +236,13 @@ class ChatItemWidget(QWidget):
         self.layout.setSpacing(10)
 
         # Avatar
-        name = self.chat_data.get("name", "Unknown")
+        name = display_name(self.chat_data)
+        self.setToolTip(str(self.chat_data.get("id") or ""))
         is_group = self.chat_data.get("isGroup", False)
-        self.avatar = AvatarWidget(name=name, is_group=is_group)
+        self.avatar = AvatarWidget(
+            name=name, is_group=is_group,
+            colour_seed=str(self.chat_data.get("id") or ""),
+        )
         self.layout.addWidget(self.avatar)
 
         # Text column (Name + Last msg)
@@ -194,28 +295,16 @@ class ChatItemWidget(QWidget):
         self._load_avatar()
 
     def _load_avatar(self):
+        # The avatar widget owns loading; it shares the bounded fetcher and its
+        # own cache, so re-rendering the list costs no extra requests.
         chat_id = self.chat_data.get("id")
-        if not chat_id:
-            return
-        if chat_id in _AVATAR_CACHE:
-            pix = QPixmap()
-            if pix.loadFromData(_AVATAR_CACHE[chat_id]):
-                self.avatar.set_pixmap(pix)
-            return
-        from client.thread_utils import safe_start_thread
-        self._avatar_thread = AvatarDownloaderThread(chat_id, self)
-        self._avatar_thread.avatar_loaded.connect(self._on_avatar_loaded)
-        safe_start_thread(self._avatar_thread)
-
-    def _on_avatar_loaded(self, data: bytes, chat_id: str):
-        if self.chat_data.get("id") == chat_id:
-            pix = QPixmap()
-            if pix.loadFromData(data):
-                self.avatar.set_pixmap(pix)
+        if chat_id:
+            self.avatar.load_avatar(chat_id)
 
     def update_data(self, chat_data: dict):
         self.chat_data = chat_data
-        name = chat_data.get("name", "Unknown")
+        name = display_name(chat_data)
+        self.setToolTip(str(chat_data.get("id") or ""))
         self.avatar.set_name(name)
         self.name_label.setText(name)
         

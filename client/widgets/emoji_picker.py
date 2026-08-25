@@ -214,3 +214,19 @@ class EmojiPickerPopover(QDialog):
     def _on_emoji_clicked(self, char: str):
         self.emoji_selected.emit(char)
         self.close()
+
+    def closeEvent(self, event):
+        event.accept()
+        if self.parent():
+            top = self.parent().window()
+            if top and top.isVisible():
+                top.raise_()
+                top.activateWindow()
+
+    def done(self, r):
+        super().done(r)
+        if self.parent():
+            top = self.parent().window()
+            if top and top.isVisible():
+                top.raise_()
+                top.activateWindow()

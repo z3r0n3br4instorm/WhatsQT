@@ -89,6 +89,17 @@ class SettingsDialog(QDialog):
         self.notifications_cb = QCheckBox("Enable desktop notifications for incoming messages")
         a_layout.addWidget(self.notifications_cb)
 
+        # Auto Reply Mode entry point
+        ar_row = QHBoxLayout()
+        self.auto_reply_state_lbl = QLabel("")
+        self.auto_reply_state_lbl.setStyleSheet("font-size: 9pt;")
+        ar_row.addWidget(self.auto_reply_state_lbl, 1)
+        self.auto_reply_btn = QPushButton("Auto Reply Mode...")
+        self.auto_reply_btn.setToolTip("Answer selected chats automatically in your own style using agy")
+        self.auto_reply_btn.clicked.connect(self._open_auto_reply)
+        ar_row.addWidget(self.auto_reply_btn, 0)
+        a_layout.addLayout(ar_row)
+
         main_layout.addWidget(app_group)
 
         # Dialog Buttons (Save / Cancel)
@@ -117,6 +128,32 @@ class SettingsDialog(QDialog):
 
         self.auto_connect_cb.setChecked(config.auto_connect)
         self.notifications_cb.setChecked(config.enable_notifications)
+        self._refresh_auto_reply_label()
+
+    def _refresh_auto_reply_label(self):
+        from client.auto_reply import engine
+        if config.auto_reply_enabled:
+            problem = engine.readiness_problem()
+            if problem:
+                self.auto_reply_state_lbl.setText(f"Auto Reply: needs setup ({problem})")
+                self.auto_reply_state_lbl.setStyleSheet("color: #ff9800; font-size: 9pt;")
+            else:
+                self.auto_reply_state_lbl.setText(engine.status_text())
+                self.auto_reply_state_lbl.setStyleSheet("color: #4caf50; font-size: 9pt; font-weight: bold;")
+        else:
+            self.auto_reply_state_lbl.setText("Auto Reply Mode is off")
+            self.auto_reply_state_lbl.setStyleSheet("color: #8c929a; font-size: 9pt;")
+
+    def _open_auto_reply(self):
+        from client.auto_reply import engine
+        from client.widgets.auto_reply_dialog import AutoReplyDialog
+        chats = []
+        parent = self.parent()
+        if parent is not None and hasattr(parent, "chats_data"):
+            chats = parent.chats_data
+        dlg = AutoReplyDialog(engine, chats, self)
+        dlg.exec()
+        self._refresh_auto_reply_label()
 
     def _test_connection(self):
         host = self.host_input.text().strip()
@@ -171,3 +208,19 @@ class SettingsDialog(QDialog):
         apply_theme(QApplication.instance(), config.theme)
 
         self.accept()
+
+    def closeEvent(self, event):
+        event.accept()
+        if self.parent():
+            top = self.parent().window()
+            if top and top.isVisible():
+                top.raise_()
+                top.activateWindow()
+
+    def done(self, r):
+        super().done(r)
+        if self.parent():
+            top = self.parent().window()
+            if top and top.isVisible():
+                top.raise_()
+                top.activateWindow()

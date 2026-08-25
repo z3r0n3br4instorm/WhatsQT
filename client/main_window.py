@@ -20,7 +20,10 @@ from client.widgets.chat_item import ChatItemWidget
 from client.widgets.chat_view import ChatView
 from client.widgets.qr_view import QRView
 from client.widgets.settings_dialog import SettingsDialog
-from client.widgets.message_bubble import safe_extract_user
+from client.widgets.auto_reply_dialog import AutoReplyDialog
+from client.widgets.reply_countdown import ReplyCountdown
+from client.auto_reply import engine as auto_reply_engine
+from client.utils import safe_extract_user, clean_name, display_name, sender_label
 
 class ChatListLoaderThread(QThread):
     chats_loaded = pyqtSignal(list)
@@ -228,9 +231,17 @@ class WhatsQTMainWindow(QMainWindow):
         self.status_label.setStyleSheet("color: #ef5350; font-weight: bold; padding-left: 6px;")
         self.status_bar.addWidget(self.status_label)
 
+        self.auto_reply_label = QLabel("")
+        self.auto_reply_label.setToolTip("Auto Reply Mode - double-click to configure")
+        self.auto_reply_label.setStyleSheet("color: #919191; padding-right: 12px;")
+        self.auto_reply_label.mouseDoubleClickEvent = lambda e: self._open_auto_reply()
+        self.status_bar.addPermanentWidget(self.auto_reply_label)
+
         self.host_info_label = QLabel(f"Host: {config.host_url}")
         self.host_info_label.setStyleSheet("color: #919191; padding-right: 10px;")
         self.status_bar.addPermanentWidget(self.host_info_label)
+
+        self._refresh_auto_reply_status()
 
     def _init_menu(self):
         menubar = self.menuBar()
@@ -281,6 +292,21 @@ class WhatsQTMainWindow(QMainWindow):
         act_sync_pics.triggered.connect(self._sync_contact_pictures)
         chats_menu.addAction(act_sync_pics)
 
+        # Tools Menu
+        tools_menu = menubar.addMenu("&Tools")
+
+        act_auto_reply = QAction("Auto &Reply Mode...", self)
+        act_auto_reply.setShortcut("Ctrl+R")
+        act_auto_reply.setToolTip("Automatically answer selected chats in your own style using agy")
+        act_auto_reply.triggered.connect(self._open_auto_reply)
+        tools_menu.addAction(act_auto_reply)
+
+        self.act_auto_reply_toggle = QAction("Auto Reply &Enabled", self)
+        self.act_auto_reply_toggle.setCheckable(True)
+        self.act_auto_reply_toggle.setChecked(config.auto_reply_enabled)
+        self.act_auto_reply_toggle.toggled.connect(self._toggle_auto_reply)
+        tools_menu.addAction(self.act_auto_reply_toggle)
+
         # View Menu
         view_menu = menubar.addMenu("&View")
 
@@ -328,9 +354,99 @@ class WhatsQTMainWindow(QMainWindow):
         api.message_ack.connect(self._on_message_ack)
         config.config_changed.connect(self._on_config_changed)
 
+        self.auto_reply_engine = auto_reply_engine
+        self.auto_reply_engine.activity.connect(self._on_auto_reply_activity)
+        self.auto_reply_engine.busy_changed.connect(lambda _n: self._refresh_auto_reply_status())
+        self.auto_reply_engine.countdown_started.connect(self._on_reply_countdown_started)
+        self.auto_reply_engine.countdown_tick.connect(self._on_reply_countdown_tick)
+        self.auto_reply_engine.countdown_ended.connect(self._on_reply_countdown_ended)
+
     def _on_config_changed(self, key: str, value: object):
         if key == "host_url":
             self.host_info_label.setText(f"Host: {value}")
+        elif key.startswith("auto_reply_"):
+            self._refresh_auto_reply_status()
+
+    # ------------------------------------------------------------------
+    # Auto Reply Mode
+    # ------------------------------------------------------------------
+
+    def _open_auto_reply(self):
+        dlg = AutoReplyDialog(self.auto_reply_engine, self.chats_data, self)
+        dlg.exec()
+        if hasattr(self, "act_auto_reply_toggle"):
+            self.act_auto_reply_toggle.blockSignals(True)
+            self.act_auto_reply_toggle.setChecked(config.auto_reply_enabled)
+            self.act_auto_reply_toggle.blockSignals(False)
+        self._refresh_auto_reply_status()
+
+    # -- countdown panel for the rolling batch window ------------------
+
+    def _reply_countdown(self, create: bool = True):
+        panel = getattr(self, "_reply_countdown_panel", None)
+        if panel is None and create:
+            panel = ReplyCountdown(self)
+            self._reply_countdown_panel = panel
+        return panel
+
+    def _on_reply_countdown_started(self, chat_id: str, chat_name: str, total_ms: int):
+        if not config.auto_reply_show_countdown:
+            return
+        self._reply_countdown().start(chat_id, chat_name, total_ms)
+
+    def _on_reply_countdown_tick(self, chat_id: str, remaining_ms: int):
+        panel = self._reply_countdown(create=False)
+        if panel is not None:
+            panel.tick(chat_id, remaining_ms)
+
+    def _on_reply_countdown_ended(self, chat_id: str):
+        panel = self._reply_countdown(create=False)
+        if panel is not None:
+            panel.end(chat_id)
+
+    def _toggle_auto_reply(self, enabled: bool):
+        if enabled:
+            problem = self.auto_reply_engine.readiness_problem()
+            if problem:
+                self.act_auto_reply_toggle.blockSignals(True)
+                self.act_auto_reply_toggle.setChecked(False)
+                self.act_auto_reply_toggle.blockSignals(False)
+                QMessageBox.information(
+                    self, "Auto Reply Mode",
+                    f"Auto Reply Mode is not configured yet:\n\n{problem}\n\n"
+                    "Opening the configuration dialog."
+                )
+                self._open_auto_reply()
+                return
+        config.auto_reply_enabled = enabled
+        if not enabled:
+            self.auto_reply_engine.cancel_pending("auto reply switched off")
+        self._refresh_auto_reply_status()
+
+    def _refresh_auto_reply_status(self):
+        if not hasattr(self, "auto_reply_label"):
+            return
+        engine = getattr(self, "auto_reply_engine", auto_reply_engine)
+        text = engine.status_text()
+        if config.auto_reply_enabled:
+            problem = engine.readiness_problem()
+            colour = "#ff9800" if problem else "#4caf50"
+            if problem:
+                text = f"Auto Reply: needs setup"
+            self.auto_reply_label.setStyleSheet(
+                f"color: {colour}; font-weight: bold; padding-right: 12px;"
+            )
+            self.auto_reply_label.setToolTip(problem or engine.status_text())
+        else:
+            self.auto_reply_label.setStyleSheet("color: #919191; padding-right: 12px;")
+            self.auto_reply_label.setToolTip("Auto Reply Mode - double-click to configure")
+        self.auto_reply_label.setText(text)
+
+    def _on_auto_reply_activity(self, level: str, text: str):
+        print(f"[AutoReply/{level}] {text}")
+        if level in ("ok", "error"):
+            self.status_bar.showMessage(f"Auto Reply: {text}", 6000)
+        self._refresh_auto_reply_status()
 
     def _set_theme(self, theme_name: str):
         config.theme = theme_name
@@ -359,13 +475,11 @@ class WhatsQTMainWindow(QMainWindow):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
         if reply == QMessageBox.StandardButton.Yes:
-            try:
-                api.request_logout()
-                self.chat_list.clear()
-                self.chat_items_map.clear()
-                self.stacked_widget.setCurrentWidget(self.qr_view)
-            except Exception as e:
-                QMessageBox.critical(self, "Error", f"Failed to logout:\n{e}")
+            self.chat_list.clear()
+            self.chat_items_map.clear()
+            self.stacked_widget.setCurrentWidget(self.qr_view)
+            from client.thread_utils import run_in_background
+            run_in_background(api.request_logout)
 
     def _on_ws_connected(self):
         self.status_label.setText("Server Connected")
@@ -388,7 +502,8 @@ class WhatsQTMainWindow(QMainWindow):
             self.status_label.setText("Authenticated, syncing...")
             self.status_label.setStyleSheet("color: #42a5f5; font-weight: bold; padding-left: 6px;")
         elif state == "READY":
-            user = data.get("user", {})
+            user = data.get("user", {}) or {}
+            self.auto_reply_engine.set_identity(user)
             user_name = user.get("pushname") or user.get("wid", {}).get("user", "User")
             self.status_label.setText(f"Online: {user_name}")
             self.status_label.setStyleSheet("color: #4caf50; font-weight: bold; padding-left: 6px;")
@@ -399,10 +514,10 @@ class WhatsQTMainWindow(QMainWindow):
         self.stacked_widget.setCurrentWidget(self.qr_view)
 
     def _on_ready(self, user_info: dict):
+        self.auto_reply_engine.set_identity(user_info or {})
         user_name = user_info.get("pushname") or user_info.get("wid", {}).get("user", "WhatsApp User")
         self.status_label.setText(f"Online: {user_name}")
         self.status_label.setStyleSheet("color: #4caf50; font-weight: bold; padding-left: 6px;")
-        self._load_chats()
         self._load_chats()
 
     def _load_chats(self):
@@ -428,8 +543,14 @@ class WhatsQTMainWindow(QMainWindow):
             self.init_progress_bar.setVisible(False)
         if hasattr(self, "welcome_status"):
             self.welcome_status.setText("Ready. Select a conversation to start messaging.")
-        self.chats_data = chats
-        self.chat_view.all_chats = chats
+        # Filter out status@broadcast and broadcast channels from chat list
+        valid_chats = [
+            c for c in chats
+            if c.get("id") and c.get("id") != "status@broadcast" and not c.get("id", "").endswith("@broadcast") and not c.get("isStatus")
+        ]
+        self.chats_data = valid_chats
+        self.chat_view.all_chats = valid_chats
+        self.auto_reply_engine.set_chats(valid_chats)
         self._render_chat_list()
 
     def _get_chat_sort_key(self, chat: dict):
@@ -468,12 +589,15 @@ class WhatsQTMainWindow(QMainWindow):
         visible_chats = []
         for chat in self.chats_data:
             chat_id = chat.get("id")
-            if not chat_id:
+            if not chat_id or chat_id == "status@broadcast" or chat_id.endswith("@broadcast") or chat.get("isStatus"):
                 continue
 
-            name = chat.get("name", "")
-            if query and query not in name.lower():
-                continue
+            # Match on the displayed label and the raw id, so searching by
+            # number still works for contacts with no saved name.
+            if query:
+                haystack = f"{display_name(chat)} {chat_id}".lower()
+                if query not in haystack:
+                    continue
 
             if self.active_filter == "unread" and chat.get("unreadCount", 0) == 0:
                 continue
@@ -530,8 +654,9 @@ class WhatsQTMainWindow(QMainWindow):
             self.stacked_widget.setCurrentWidget(self.chat_view)
 
     def _update_chat_with_message(self, chat_id: str, msg: dict):
-        if not chat_id:
+        if not chat_id or chat_id == "status@broadcast" or chat_id.endswith("@broadcast") or msg.get("isStatus"):
             return
+        import time
         msg_ts = msg.get("timestamp") or int(time.time())
         if isinstance(msg_ts, str):
             try:
@@ -550,23 +675,28 @@ class WhatsQTMainWindow(QMainWindow):
             "ack": msg.get("ack", 0)
         }
 
-        found = False
+        found_chat = None
         for chat in self.chats_data:
             cid = chat.get("id")
             if cid == chat_id or (cid and chat_id and (cid.split("@")[0] == chat_id.split("@")[0])):
                 chat["lastMessage"] = last_msg_summary
                 chat["timestamp"] = int(msg_ts)
+                # Adopt the sender's pushname when we have nothing better saved.
+                author = clean_name(msg.get("authorName"))
+                current = clean_name(chat.get("name"))
+                if author and (not current or current == safe_extract_user(cid)):
+                    chat["name"] = author
                 if not msg.get("fromMe"):
                     is_active = (self.chat_view and self.chat_view.active_chat and self.chat_view.active_chat.get("id") == cid)
                     if not is_active:
                         chat["unreadCount"] = chat.get("unreadCount", 0) + 1
-                found = True
+                found_chat = chat
                 break
 
-        if not found:
-            new_chat = {
+        if not found_chat:
+            found_chat = {
                 "id": chat_id,
-                "name": msg.get("authorName") or safe_extract_user(chat_id) or "Contact",
+                "name": clean_name(msg.get("authorName")),
                 "isGroup": chat_id.endswith("@g.us"),
                 "unreadCount": 0 if msg.get("fromMe") else 1,
                 "timestamp": int(msg_ts),
@@ -574,14 +704,73 @@ class WhatsQTMainWindow(QMainWindow):
                 "archived": False,
                 "lastMessage": last_msg_summary
             }
-            self.chats_data.insert(0, new_chat)
+            self.chats_data.insert(0, found_chat)
+            self.auto_reply_engine.set_chats(self.chats_data)
 
-        self._render_chat_list()
+        # Sort chats_data in memory
+        self.chats_data.sort(key=self._get_chat_sort_key, reverse=True)
+
+        target_cid = found_chat.get("id")
+        # In-place UI update without full list destruction
+        if target_cid in self.chat_items_map:
+            item, widget, _ = self.chat_items_map[target_cid]
+            widget.update_data(found_chat)
+            self.chat_items_map[target_cid] = (item, widget, found_chat)
+            
+            # Reorder item in QListWidget to its new position smoothly
+            current_row = self.chat_list.row(item)
+            target_row = 0
+            if not found_chat.get("pinned"):
+                for r in range(self.chat_list.count()):
+                    list_item = self.chat_list.item(r)
+                    if list_item:
+                        cid = list_item.data(Qt.ItemDataRole.UserRole)
+                        if cid and cid in self.chat_items_map and self.chat_items_map[cid][2].get("pinned"):
+                            target_row = r + 1
+
+            if current_row != target_row and current_row >= 0:
+                is_selected = (self.chat_list.currentItem() == item)
+                self.chat_list.setUpdatesEnabled(False)
+                # takeItem() destroys the row's item widget, so the old widget
+                # must never be reinstalled: the view would keep a dangling
+                # pointer and crash in updateEditorGeometries() on the next
+                # layout pass. Build a fresh row instead.
+                taken = self.chat_list.takeItem(current_row) or item
+                self.chat_list.insertItem(target_row, taken)
+                widget = ChatItemWidget(found_chat)
+                self.chat_list.setItemWidget(taken, widget)
+                self.chat_items_map[target_cid] = (taken, widget, found_chat)
+                if is_selected:
+                    self.chat_list.setCurrentItem(taken)
+                self.chat_list.setUpdatesEnabled(True)
+        else:
+            query = self.search_edit.text().strip().lower()
+            haystack = f"{display_name(found_chat)} {target_cid}".lower()
+            matches_search = not query or query in haystack
+            matches_filter = (
+                self.active_filter == "all" or
+                (self.active_filter == "unread" and found_chat.get("unreadCount", 0) > 0) or
+                (self.active_filter == "groups" and found_chat.get("isGroup", False))
+            )
+            if matches_search and matches_filter:
+                item = QListWidgetItem()
+                item.setSizeHint(QSize(280, 56))
+                item.setData(Qt.ItemDataRole.UserRole, target_cid)
+                widget = ChatItemWidget(found_chat)
+                target_row = 0
+                self.chat_list.insertItem(target_row, item)
+                self.chat_list.setItemWidget(item, widget)
+                self.chat_items_map[target_cid] = (item, widget, found_chat)
 
     def _on_message_received(self, msg: dict):
+        if msg.get("isStatus") or msg.get("from") == "status@broadcast" or msg.get("to") == "status@broadcast":
+            return
         chat_id = msg.get("from")
         if msg.get("fromMe"):
             chat_id = msg.get("to")
+
+        if not chat_id or chat_id == "status@broadcast" or chat_id.endswith("@broadcast"):
+            return
 
         # Update active chat view if open
         if self.stacked_widget.currentWidget() == self.chat_view and self.chat_view.active_chat:
@@ -592,12 +781,18 @@ class WhatsQTMainWindow(QMainWindow):
         # Show desktop notification & sound
         if config.enable_notifications and not msg.get("fromMe"):
             body = msg.get("body") or f"[{msg.get('type', 'Media')}]"
-            sender = msg.get("authorName") or safe_extract_user(msg.get("from"))
+            sender = sender_label(msg)
             self._send_desktop_notification(f"Message from {sender}", body)
             self._play_notification_sound()
 
         # Update and re-sort chat list instantly
         self._update_chat_with_message(chat_id, msg)
+
+        # Hand the message to Auto Reply Mode (it decides whether to answer)
+        try:
+            self.auto_reply_engine.handle_message(msg)
+        except Exception as e:
+            print(f"[AutoReply] dispatch failed: {e}")
 
     def _on_own_message_sent(self, msg: dict):
         chat_id = msg.get("to") or (self.chat_view.active_chat.get("id") if self.chat_view.active_chat else None)
@@ -652,9 +847,6 @@ class WhatsQTMainWindow(QMainWindow):
         # 3. Fallback Qt beep
         QApplication.beep()
 
-    def _on_own_message_sent(self, msg: dict):
-        self._load_chats()
-
     def _on_message_ack(self, data: dict):
         # Update checkmark / ack in active chat view
         msg_id = data.get("id")
@@ -687,5 +879,10 @@ class WhatsQTMainWindow(QMainWindow):
         # Save geometry
         config.save_window_geometry(self.saveGeometry())
         config.save_splitter_state(self.splitter.saveState())
+        self.auto_reply_engine.shutdown()
+        panel = self._reply_countdown(create=False)
+        if panel is not None:
+            panel.clear()
         api.stop()
         event.accept()
+        QApplication.instance().quit()

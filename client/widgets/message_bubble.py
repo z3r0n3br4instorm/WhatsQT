@@ -7,13 +7,14 @@ from PyQt6.QtCore import QUrl
 from PyQt6.QtWidgets import (
     QWidget, QHBoxLayout, QVBoxLayout, QLabel, QPushButton,
     QFrame, QFileDialog, QMessageBox, QSizePolicy, QMenu, QApplication,
-    QGraphicsOpacityEffect, QSlider
+    QGraphicsOpacityEffect, QSlider, QDialog, QScrollArea
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QThread, QPropertyAnimation, QEasingCurve, QSize
 from PyQt6.QtGui import QPixmap, QImage, QColor, QFont, QCursor
 
 from client.api import api
 from client.icons import get_icon, SVG_PLAY, SVG_PAUSE, SVG_FORWARD, SVG_REPLY
+from client.utils import safe_extract_user, person_label, sender_label
 
 class MediaDownloaderThread(QThread):
     media_ready = pyqtSignal(bytes, str) # data, message_id
@@ -29,17 +30,6 @@ class MediaDownloaderThread(QThread):
             self.media_ready.emit(data, self.message_id)
         except Exception as e:
             self.media_error.emit(str(e), self.message_id)
-
-def safe_extract_user(val) -> str:
-    if not val:
-        return ""
-    if isinstance(val, dict):
-        return str(val.get("user") or val.get("_serialized") or "")
-    val_str = str(val)
-    if "@" in val_str:
-        return val_str.split("@")[0]
-    return val_str
-
 
 class AudioPlayerWidget(QFrame):
     def __init__(self, msg_id: str, duration=None, parent=None):
@@ -199,6 +189,162 @@ class AudioPlayerWidget(QFrame):
             self.slider.setValue(0)
 
 
+class ImageViewerDialog(QDialog):
+    def __init__(self, pixmap: QPixmap, parent=None):
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setWindowTitle("Photo Preview - WhatsQT")
+        self.resize(800, 600)
+        self.original_pixmap = pixmap
+        self.zoom_factor = 1.0
+
+        self.setStyleSheet("""
+            QDialog {
+                background-color: #121518;
+            }
+            QScrollArea {
+                background-color: #0d0f12;
+                border: 1px solid #23272e;
+            }
+            QPushButton {
+                background-color: #1d2024;
+                color: #e0e2e8;
+                border: 1px solid #333842;
+                border-radius: 4px;
+                padding: 5px 12px;
+                font-size: 9pt;
+                font-weight: 500;
+            }
+            QPushButton:hover {
+                background-color: #2b3038;
+                border-color: #5c4e45;
+                color: #ffffff;
+            }
+            QPushButton:pressed {
+                background-color: #5c4e45;
+            }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
+
+        # Toolbar
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(6)
+
+        btn_zoom_in = QPushButton("Zoom In (+)")
+        btn_zoom_in.clicked.connect(self._zoom_in)
+        toolbar.addWidget(btn_zoom_in)
+
+        btn_zoom_out = QPushButton("Zoom Out (-)")
+        btn_zoom_out.clicked.connect(self._zoom_out)
+        toolbar.addWidget(btn_zoom_out)
+
+        btn_fit = QPushButton("100% / Reset")
+        btn_fit.clicked.connect(self._reset_zoom)
+        toolbar.addWidget(btn_fit)
+
+        toolbar.addStretch()
+
+        btn_copy = QPushButton("Copy Image")
+        btn_copy.clicked.connect(self._copy_image)
+        toolbar.addWidget(btn_copy)
+
+        btn_save = QPushButton("Save As...")
+        btn_save.setStyleSheet("background-color: #5c4e45; color: #ffffff; font-weight: bold;")
+        btn_save.clicked.connect(self._save_image)
+        toolbar.addWidget(btn_save)
+
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(self.close)
+        toolbar.addWidget(btn_close)
+
+        layout.addLayout(toolbar)
+
+        # Scroll Area with image
+        self.scroll_area = QScrollArea(self)
+        self.scroll_area.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.scroll_area.setWidgetResizable(True)
+
+        self.img_container = QWidget()
+        self.img_container.setStyleSheet("background-color: #0d0f12;")
+        img_layout = QVBoxLayout(self.img_container)
+        img_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        img_layout.setContentsMargins(0, 0, 0, 0)
+
+        self.image_label = QLabel()
+        self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.image_label.setPixmap(self.original_pixmap)
+        img_layout.addWidget(self.image_label)
+
+        self.scroll_area.setWidget(self.img_container)
+        layout.addWidget(self.scroll_area, 1)
+
+    def _zoom_in(self):
+        self.zoom_factor = min(self.zoom_factor * 1.25, 4.0)
+        self._update_scaled_image()
+
+    def _zoom_out(self):
+        self.zoom_factor = max(self.zoom_factor / 1.25, 0.25)
+        self._update_scaled_image()
+
+    def _reset_zoom(self):
+        self.zoom_factor = 1.0
+        self._update_scaled_image()
+
+    def _update_scaled_image(self):
+        if self.original_pixmap.isNull():
+            return
+        if abs(self.zoom_factor - 1.0) < 0.01:
+            self.image_label.setPixmap(self.original_pixmap)
+            self.image_label.resize(self.original_pixmap.size())
+        else:
+            w = int(self.original_pixmap.width() * self.zoom_factor)
+            h = int(self.original_pixmap.height() * self.zoom_factor)
+            scaled = self.original_pixmap.scaled(w, h, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            self.image_label.setPixmap(scaled)
+            self.image_label.resize(scaled.size())
+
+    def _copy_image(self):
+        if not self.original_pixmap.isNull():
+            QApplication.clipboard().setPixmap(self.original_pixmap)
+            QMessageBox.information(self, "Copied", "Image copied to clipboard!")
+
+    def _save_image(self):
+        if self.original_pixmap.isNull():
+            return
+        save_path, _ = QFileDialog.getSaveFileName(self, "Save Image As", os.path.expanduser("~/photo.png"), "PNG Image (*.png);;JPEG Image (*.jpg *.jpeg);;All Files (*)")
+        if save_path:
+            self.original_pixmap.save(save_path)
+            QMessageBox.information(self, "Saved", f"Image saved successfully to:\n{save_path}")
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
+        elif event.key() in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+            self._zoom_in()
+        elif event.key() == Qt.Key.Key_Minus:
+            self._zoom_out()
+        else:
+            super().keyPressEvent(event)
+
+    def closeEvent(self, event):
+        event.accept()
+        if self.parent():
+            top = self.parent().window()
+            if top and top.isVisible():
+                top.raise_()
+                top.activateWindow()
+
+    def done(self, r):
+        super().done(r)
+        if self.parent():
+            top = self.parent().window()
+            if top and top.isVisible():
+                top.raise_()
+                top.activateWindow()
+
+
 class MessageBubble(QWidget):
     reply_clicked = pyqtSignal(dict)
     forward_clicked = pyqtSignal(dict)
@@ -224,10 +370,11 @@ class MessageBubble(QWidget):
         self._effect = QGraphicsOpacityEffect(self)
         self.setGraphicsEffect(self._effect)
         self._anim = QPropertyAnimation(self._effect, b"opacity")
-        self._anim.setDuration(220)
+        self._anim.setDuration(160)
         self._anim.setStartValue(0.0)
         self._anim.setEndValue(1.0)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.finished.connect(lambda: self.setGraphicsEffect(None))
         self._anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
 
     def _show_context_menu(self, pos):
@@ -297,11 +444,9 @@ class MessageBubble(QWidget):
             "mimetype": "image/webp",
             "isStarred": True
         })
-        try:
-            if msg_id:
-                api.star_sticker(msg_id)
-        except Exception:
-            pass
+        from client.thread_utils import run_in_background
+        if msg_id:
+            run_in_background(lambda: api.star_sticker(msg_id))
         QMessageBox.information(self, "Starred", "Sticker added to your Starred Stickers!")
 
     def _init_ui(self):
@@ -341,13 +486,10 @@ class MessageBubble(QWidget):
 
         # Group Sender Name (if incoming in a group)
         if self.is_group and not self.from_me:
-            sender_name = self.msg_data.get("authorName")
-            if not sender_name:
-                sender_id = safe_extract_user(self.msg_data.get("author") or self.msg_data.get("from"))
-                sender_name = f"~{sender_id}" if sender_id else "Member"
-            sender_label = QLabel(sender_name)
-            sender_label.setStyleSheet("color: #42a5f5; font-weight: bold; font-size: 9pt;")
-            self.bubble_layout.addWidget(sender_label)
+            sender_name = sender_label(self.msg_data, fallback="Unknown member")
+            sender_lbl = QLabel(sender_name)
+            sender_lbl.setStyleSheet("color: #42a5f5; font-weight: bold; font-size: 9pt;")
+            self.bubble_layout.addWidget(sender_lbl)
 
         # Quoted / Reply Preview
         quoted = self.msg_data.get("quotedMsg") or self.msg_data.get("_quotedMsg")
@@ -365,7 +507,9 @@ class MessageBubble(QWidget):
             quote_layout.setContentsMargins(6, 4, 6, 4)
             quote_layout.setSpacing(2)
 
-            quote_user = "You" if quoted.get("fromMe") else (quoted.get("authorName") or safe_extract_user(quoted.get("from")) or "Contact")
+            quote_user = "You" if quoted.get("fromMe") else person_label(
+                quoted.get("authorName"), quoted.get("from"),
+                quoted.get("authorPhone"), fallback="Contact")
             quote_sender_lbl = QLabel(quote_user)
             quote_sender_lbl.setStyleSheet("color: #d4a373; font-weight: bold; font-size: 8.5pt;")
             quote_layout.addWidget(quote_sender_lbl)
@@ -551,30 +695,23 @@ class MessageBubble(QWidget):
             self.image_label.setText("Failed to load media")
 
     def _show_full_image(self, pixmap: QPixmap):
-        from PyQt6.QtWidgets import QDialog, QScrollArea
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Image Preview")
-        dlg.resize(700, 500)
-        v = QVBoxLayout(dlg)
-        scroll = QScrollArea()
-        lbl = QLabel()
-        lbl.setPixmap(pixmap)
-        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        scroll.setWidget(lbl)
-        scroll.setWidgetResizable(True)
-        v.addWidget(scroll)
+        top_window = self.window()
+        dlg = ImageViewerDialog(pixmap, parent=top_window)
         dlg.exec()
+        if top_window and top_window.isVisible():
+            top_window.raise_()
+            top_window.activateWindow()
 
     def _download_and_save(self, msg_id: str):
         try:
             data = api.download_media(msg_id)
-            save_path, _ = QFileDialog.getSaveFileName(self, "Save File", os.path.expanduser("~"))
+            save_path, _ = QFileDialog.getSaveFileName(self.window(), "Save File", os.path.expanduser("~"))
             if save_path:
                 with open(save_path, "wb") as f:
                     f.write(data)
-                QMessageBox.information(self, "Saved", f"File saved to:\n{save_path}")
+                QMessageBox.information(self.window(), "Saved", f"File saved to:\n{save_path}")
         except Exception as e:
-            QMessageBox.critical(self, "Error", f"Failed to download media:\n{e}")
+            QMessageBox.critical(self.window(), "Error", f"Failed to download media:\n{e}")
 
     def _format_timestamp(self, ts) -> str:
         if not ts:

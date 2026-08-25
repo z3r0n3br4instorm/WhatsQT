@@ -305,11 +305,16 @@ class WhatsAppAPI(QObject):
         return res.content
 
     def mark_seen(self, chat_id: str):
-        url = f"{config.host_url}/api/chats/{chat_id}/seen"
-        try:
-            requests.post(url, headers=self._headers(), timeout=5)
-        except Exception:
-            pass
+        if not chat_id or chat_id == "status@broadcast" or chat_id.endswith("@broadcast"):
+            return
+        from client.thread_utils import run_in_background
+        def _task():
+            try:
+                url = f"{config.host_url}/api/chats/{chat_id}/seen"
+                requests.post(url, headers=self._headers(), timeout=5)
+            except Exception:
+                pass
+        run_in_background(_task)
 
     def request_restart(self) -> dict:
         url = f"{config.host_url}/api/auth/restart"

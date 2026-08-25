@@ -194,8 +194,13 @@ function initWhatsAppClient() {
 
     client.on('message', async (msg) => {
         try {
-            const formatted = await formatMessage(msg);
-            broadcast('message', formatted);
+            if (msg.isStatus || msg.from === 'status@broadcast' || msg.to === 'status@broadcast' || (msg.id && msg.id.remote === 'status@broadcast') || (msg.id && msg.id.remote && msg.id.remote.endsWith('@broadcast'))) {
+                return;
+            }
+            const formatted = await enrichIdentity(formatMessage(msg));
+            if (formatted && !formatted.isStatus) {
+                broadcast('message', formatted);
+            }
         } catch (e) {
             console.error('Error handling message event:', e);
         }
@@ -205,8 +210,13 @@ function initWhatsAppClient() {
         // Includes sent messages by self
         try {
             if (msg.fromMe) {
-                const formatted = await formatMessage(msg);
-                broadcast('message_create', formatted);
+                if (msg.isStatus || msg.from === 'status@broadcast' || msg.to === 'status@broadcast' || (msg.id && msg.id.remote === 'status@broadcast') || (msg.id && msg.id.remote && msg.id.remote.endsWith('@broadcast'))) {
+                    return;
+                }
+                const formatted = await enrichIdentity(formatMessage(msg));
+                if (formatted && !formatted.isStatus) {
+                    broadcast('message_create', formatted);
+                }
             }
         } catch (e) {
             console.error('Error handling message_create event:', e);
@@ -239,6 +249,112 @@ function initWhatsAppClient() {
             }
         }, 5000);
     });
+}
+
+// WhatsApp now addresses many senders by @lid, an opaque identifier that is not
+// a phone number. Live message events arrive without a contact model attached,
+// so the id has to be resolved in the page context before the client can show
+// anything a human recognises. Results are cached: this runs per new sender,
+// not per message.
+const identityCache = new Map();            // id -> { name, phone, at }
+const IDENTITY_TTL_MS = 30 * 60 * 1000;
+
+function looksLikeLid(idStr) {
+    if (!idStr) return false;
+    if (idStr.endsWith('@lid')) return true;
+    const bare = String(idStr).split('@')[0].split(':')[0];
+    return /^\d+$/.test(bare) && bare.length > 15;   // E.164 caps at 15 digits
+}
+
+async function resolveIdentity(idStr) {
+    if (!idStr || typeof idStr !== 'string') return null;
+
+    const cached = identityCache.get(idStr);
+    if (cached && Date.now() - cached.at < IDENTITY_TTL_MS) return cached;
+    if (!client || !client.pupPage) return null;
+
+    let found = null;
+    try {
+        found = await client.pupPage.evaluate((target) => {
+            const asStr = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
+            const widStr = (w) => {
+                if (!w) return '';
+                if (typeof w === 'string') return w;
+                return asStr(w._serialized) || asStr(w.$1) || '';
+            };
+            const contactName = (ct) => {
+                if (!ct) return '';
+                return asStr(ct.name) || asStr(ct.displayName) || asStr(ct.formattedName)
+                    || asStr(ct.pushname) || asStr(ct.verifiedName) || asStr(ct.notifyName)
+                    || asStr(ct.shortName) || '';
+            };
+            const coll = (window.Store && window.Store.Contact) || null;
+            const get = (key) => {
+                if (!coll || !key) return null;
+                try { return coll.get(key) || null; } catch (e) { return null; }
+            };
+
+            let name = contactName(get(target)) || contactName(get(target.split('@')[0]));
+            let phone = '';
+
+            if (target.endsWith('@lid')) {
+                try {
+                    const factory = window.require('WAWebWidFactory');
+                    const contactApi = window.require('WAWebApiContact');
+                    if (factory && contactApi && contactApi.getPhoneNumber) {
+                        const phoneWid = contactApi.getPhoneNumber(factory.createWid(target));
+                        if (phoneWid) {
+                            const phoneStr = widStr(phoneWid);
+                            phone = asStr(phoneWid.user) || (phoneStr ? phoneStr.split('@')[0] : '');
+                            if (!name) {
+                                name = contactName(get(phoneStr)) || contactName(get(phoneWid))
+                                    || contactName(get(phone));
+                            }
+                        }
+                    }
+                } catch (e) {}
+            } else {
+                const bare = target.split('@')[0];
+                if (/^\d+$/.test(bare) && bare.length <= 15) phone = bare;
+            }
+
+            return { name: name || '', phone: phone || '' };
+        }, idStr);
+    } catch (e) {
+        found = null;
+    }
+
+    const entry = {
+        name: (found && found.name) || '',
+        phone: (found && found.phone) || '',
+        at: Date.now()
+    };
+    identityCache.set(idStr, entry);
+    return entry;
+}
+
+// Fills in a sender's real name and phone number for events that arrive without
+// them. Only called for live messages: the history endpoint already resolves
+// names inside the page.
+async function enrichIdentity(formatted) {
+    if (!formatted) return formatted;
+
+    const senderId = formatted.author || formatted.from || '';
+    if (!senderId || senderId.endsWith('@g.us')) return formatted;
+
+    const needsName = !formatted.authorName;
+    if (!needsName && !looksLikeLid(senderId)) {
+        const bare = senderId.split('@')[0];
+        if (/^\d+$/.test(bare) && bare.length <= 15) formatted.authorPhone = bare;
+        return formatted;
+    }
+
+    const ident = await resolveIdentity(senderId);
+    if (ident) {
+        if (needsName && ident.name) formatted.authorName = ident.name;
+        if (ident.phone) formatted.authorPhone = ident.phone;
+    }
+    return formatted;
 }
 
 // Helper to format message object cleanly without extra Puppeteer evaluations
@@ -296,12 +412,28 @@ function formatMessage(msg) {
     const mediaTypes = ['image', 'video', 'audio', 'ptt', 'document', 'sticker'];
     const hasMedia = Boolean(msg.hasMedia || mediaTypes.includes(msg.type));
 
+    const isStatus = Boolean(
+        msg.isStatus ||
+        msg.from === 'status@broadcast' ||
+        msg.to === 'status@broadcast' ||
+        (msg.id && (msg.id.remote === 'status@broadcast' || (typeof msg.id._serialized === 'string' && msg.id._serialized.includes('status@broadcast')))) ||
+        (msg.id && msg.id.remote && String(msg.id.remote).endsWith('@broadcast'))
+    );
+
+    const nameStr = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
+    const authorName = nameStr(msg.authorName) || nameStr(msg.notifyName)
+        || nameStr(msg._data && msg._data.notifyName)
+        || (msg.contact && (nameStr(msg.contact.name) || nameStr(msg.contact.pushname)
+            || nameStr(msg.contact.formattedName) || nameStr(msg.contact.displayName)))
+        || null;
+
     return {
         id: msgId,
         from: fromStr,
         to: toStr,
-        author: msg.author || null,
-        authorName: msg.authorName || msg.notifyName || (msg._data && msg._data.notifyName) || null,
+        author: msg.author ? (typeof msg.author === 'string' ? msg.author : (msg.author._serialized || '')) : null,
+        authorName: authorName,
+        authorPhone: '',
         body: msg.body || msg.caption || '',
         type: msg.type || 'chat',
         timestamp: msg.timestamp || msg.t || Math.floor(Date.now() / 1000),
@@ -309,7 +441,7 @@ function formatMessage(msg) {
         hasMedia: hasMedia,
         mediaKey: msg.mediaKey || null,
         isForwarded: Boolean(msg.isForwarded),
-        isStatus: Boolean(msg.isStatus),
+        isStatus: isStatus,
         isStarred: Boolean(msg.isStarred),
         ack: msg.ack !== undefined ? msg.ack : 1,
         hasQuotedMsg: Boolean(quotedSummary),
@@ -322,6 +454,15 @@ function formatMessage(msg) {
 // Helper to format chat object cleanly and instantly
 function formatChat(chat) {
     if (!chat) return null;
+    let chatId = '';
+    if (chat.id) {
+        chatId = typeof chat.id === 'string' ? chat.id : (chat.id._serialized || '');
+    }
+
+    if (!chatId || chatId === 'status@broadcast' || chatId.endsWith('@broadcast') || chat.isStatus) {
+        return null;
+    }
+
     const lastMsg = chat.lastMessage ? {
         id: chat.lastMessage.id ? (chat.lastMessage.id._serialized || chat.lastMessage.id) : null,
         body: chat.lastMessage.body || '',
@@ -331,14 +472,25 @@ function formatChat(chat) {
         ack: chat.lastMessage.ack
     } : null;
 
-    let chatId = '';
-    if (chat.id) {
-        chatId = typeof chat.id === 'string' ? chat.id : (chat.id._serialized || '');
+    // Only real strings: these fields are objects on newer WhatsApp models.
+    const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
+
+    let chatName = str(chat.name) || str(chat.formattedTitle);
+    if (!chatName && chat.contact) {
+        chatName = str(chat.contact.name) || str(chat.contact.displayName)
+            || str(chat.contact.formattedName) || str(chat.contact.pushname)
+            || str(chat.contact.verifiedName);
+    }
+
+    let phoneNumber = '';
+    if (chat.id && !chatId.endsWith('@lid') && !chat.isGroup) {
+        phoneNumber = str(chat.id.user);
     }
 
     return {
         id: chatId,
-        name: chat.name || chat.formattedTitle || (chat.id && chat.id.user ? chat.id.user : 'Unknown'),
+        name: chatName,
+        phoneNumber: phoneNumber,
         isGroup: Boolean(chat.isGroup),
         isReadOnly: Boolean(chat.isReadOnly),
         unreadCount: chat.unreadCount || 0,
@@ -448,16 +600,93 @@ app.get('/api/chats', async (req, res) => {
                     return null;
                 };
 
+                const getContactColl = () => {
+                    if (window.Store && window.Store.Contact) return window.Store.Contact;
+                    try {
+                        const coll = window.require('WAWebCollections');
+                        if (coll && coll.Contact) return coll.Contact;
+                    } catch (e) {}
+                    return null;
+                };
+
                 const chatColl = getCollection();
+                const contactColl = getContactColl();
                 if (!chatColl) return [];
+
+                // WhatsApp models expose several of these fields as objects or
+                // getters, not plain strings. Anything that is not a real string
+                // must be discarded, otherwise a truthy object short-circuits
+                // every remaining name lookup and serialises out as {}.
+                const asStr = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
+                const widStr = (w) => {
+                    if (!w) return '';
+                    if (typeof w === 'string') return w;
+                    return asStr(w._serialized) || asStr(w.$1) || '';
+                };
+                const contactName = (ct) => {
+                    if (!ct) return '';
+                    return asStr(ct.name) || asStr(ct.displayName) || asStr(ct.formattedName)
+                        || asStr(ct.pushname) || asStr(ct.verifiedName) || asStr(ct.notifyName)
+                        || asStr(ct.shortName) || '';
+                };
+                const getContact = (key) => {
+                    if (!contactColl || !key) return null;
+                    try { return contactColl.get(key) || null; } catch (e) { return null; }
+                };
+                // Maps a @lid identifier back to the real phone-number wid.
+                const phoneWidFromLid = (idStr) => {
+                    try {
+                        const factory = window.require('WAWebWidFactory');
+                        const contactApi = window.require('WAWebApiContact');
+                        if (!factory || !contactApi || !contactApi.getPhoneNumber) return null;
+                        return contactApi.getPhoneNumber(factory.createWid(idStr)) || null;
+                    } catch (e) { return null; }
+                };
+
+                // Contacts are keyed by phone-number JID while chats increasingly
+                // use @lid, so build a lid -> name index from the contact side as
+                // well. The reverse mapping is often cached when the forward one
+                // is not, which resolves names a plain lookup would miss.
+                const lidNameIndex = {};
+                try {
+                    const contactApi = window.require('WAWebApiContact');
+                    const contacts = contactColl
+                        ? (contactColl.getModelsArray ? contactColl.getModelsArray() : (contactColl._models || []))
+                        : [];
+                    for (const ct of contacts) {
+                        const ctName = contactName(ct);
+                        if (!ctName || !ct.id) continue;
+                        const ctIdStr = widStr(ct.id);
+                        if (ctIdStr.endsWith('@lid')) {
+                            lidNameIndex[ctIdStr] = ctName;
+                            continue;
+                        }
+                        if (contactApi && contactApi.getCurrentLid) {
+                            try {
+                                const lidStr = widStr(contactApi.getCurrentLid(ct.id));
+                                if (lidStr) lidNameIndex[lidStr] = ctName;
+                            } catch (e) {}
+                        }
+                    }
+                } catch (e) {}
 
                 const models = chatColl.getModelsArray ? chatColl.getModelsArray() : (chatColl._models || []);
                 return models.map((c) => {
                     try {
+                        const cIdStr = c.id ? (c.id._serialized || String(c.id)) : '';
+                        if (!cIdStr || cIdStr === 'status@broadcast' || cIdStr.endsWith('@broadcast') || c.isStatus) {
+                            return null;
+                        }
+
                         let lastMsg = null;
+                        let lastNotifyName = '';
                         if (c.msgs && typeof c.msgs.last === 'function') {
                             const last = c.msgs.last();
                             if (last) {
+                                if (!(last.id && last.id.fromMe)) {
+                                    lastNotifyName = asStr(last.notifyName)
+                                        || asStr(last._data && last._data.notifyName);
+                                }
                                 lastMsg = {
                                     id: last.id ? (last.id._serialized || String(last.id)) : null,
                                     body: last.body || (last.caption || ''),
@@ -473,9 +702,49 @@ app.get('/api/chats', async (req, res) => {
                         const isPinned = Boolean(c.pin || c.pinned || (c.attributes && c.attributes.pin));
                         const isGrp = Boolean(c.isGroup || (c.id && (String(c.id).endsWith('@g.us') || (c.id._serialized && c.id._serialized.endsWith('@g.us')))));
 
+                        // Resolve full contact name with highest fidelity
+                        let name = asStr(c.name) || asStr(c.title) || asStr(c.formattedTitle);
+                        if (!name && typeof c.formattedTitle === 'function') {
+                            try { name = asStr(c.formattedTitle()); } catch(e) {}
+                        }
+                        if (!name && typeof c.getName === 'function') {
+                            try { name = asStr(c.getName()); } catch(e) {}
+                        }
+                        if (!name) {
+                            name = contactName(getContact(cIdStr))
+                                || contactName(c.id ? getContact(c.id) : null)
+                                || contactName(c.contact);
+                        }
+
+                        // Chats addressed by @lid carry an opaque identifier rather
+                        // than a phone number. Map it back to the real number so the
+                        // contact can be looked up (and shown) properly.
+                        let phoneNumber = '';
+                        const isLidChat = cIdStr.endsWith('@lid') || (c.id && c.id.server === 'lid');
+                        if (isLidChat) {
+                            if (!name) name = asStr(lidNameIndex[cIdStr]);
+                            const phoneWid = phoneWidFromLid(cIdStr);
+                            if (phoneWid) {
+                                const phoneStr = widStr(phoneWid);
+                                phoneNumber = asStr(phoneWid.user) || (phoneStr ? phoneStr.split('@')[0] : '');
+                                if (!name) {
+                                    name = contactName(getContact(phoneStr))
+                                        || contactName(getContact(phoneWid))
+                                        || contactName(getContact(phoneNumber));
+                                }
+                            }
+                        } else if (!isGrp && c.id) {
+                            phoneNumber = asStr(c.id.user);
+                        }
+
+                        // Nothing saved for this contact: fall back to the pushname
+                        // they broadcast on their most recent message.
+                        if (!name) name = lastNotifyName;
+
                         return {
-                            id: c.id ? (c.id._serialized || String(c.id)) : '',
-                            name: c.name || c.formattedTitle || (c.contact ? (c.contact.name || c.contact.pushname) : (c.id && c.id.user ? c.id.user : 'Unknown')),
+                            id: cIdStr,
+                            name: name,
+                            phoneNumber: phoneNumber,
                             isGroup: isGrp,
                             isReadOnly: Boolean(c.isReadOnly),
                             unreadCount: c.unreadCount || 0,
@@ -553,6 +822,31 @@ app.get('/api/chats/:chatId/messages', async (req, res) => {
                     msgs = msgs.slice(-targetLimit);
                 }
 
+                // Only real strings survive: several of these model fields are
+                // objects, and a truthy object would poison the name map.
+                const asStr = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
+                const widStr = (w) => {
+                    if (!w) return '';
+                    if (typeof w === 'string') return w;
+                    return asStr(w._serialized) || asStr(w.$1) || '';
+                };
+                const contactName = (ct) => {
+                    if (!ct) return '';
+                    return asStr(ct.name) || asStr(ct.displayName) || asStr(ct.formattedName)
+                        || asStr(ct.pushname) || asStr(ct.verifiedName) || asStr(ct.notifyName)
+                        || asStr(ct.shortName) || '';
+                };
+                // Resolves @lid participants back to their phone-number wid.
+                const phoneWidFromLid = (idStr) => {
+                    if (!idStr || !idStr.endsWith('@lid')) return null;
+                    try {
+                        const factory = window.require('WAWebWidFactory');
+                        const contactApi = window.require('WAWebApiContact');
+                        if (!factory || !contactApi || !contactApi.getPhoneNumber) return null;
+                        return contactApi.getPhoneNumber(factory.createWid(idStr)) || null;
+                    } catch (e) { return null; }
+                };
+
                 // Build a comprehensive name map for all group participants and contacts
                 const participantMap = {};
                 try {
@@ -560,13 +854,36 @@ app.get('/api/chats/:chatId/messages', async (req, res) => {
                     if (gm && gm.participants) {
                         const pList = gm.participants.getModelsArray ? gm.participants.getModelsArray() : (gm.participants._models || gm.participants);
                         for (const p of pList) {
-                            const pId = p.id ? (p.id._serialized || p.id.$1 || String(p.id)) : '';
-                            const pUser = p.id ? (p.id.user || '') : '';
-                            const pContact = p.contact || (window.Store && window.Store.Contact && (window.Store.Contact.get(p.id) || (pUser && window.Store.Contact.get(pUser))));
-                            const pName = (pContact && (pContact.name || pContact.pushname || pContact.formattedTitle || pContact.shortName)) || p.pushname || p.name;
+                            const pId = widStr(p.id);
+                            const pUser = p.id ? asStr(p.id.user) : '';
+                            const coll = window.Store && window.Store.Contact;
+                            let pContact = p.contact;
+                            if (!pContact && coll) {
+                                try {
+                                    pContact = coll.get(p.id) || (pUser ? coll.get(pUser) : null);
+                                } catch (e) {}
+                            }
+                            let pName = contactName(pContact) || asStr(p.pushname) || asStr(p.name);
+
+                            // Participants are increasingly @lid; resolve via phone.
+                            let pPhone = '';
+                            const phoneWid = phoneWidFromLid(pId);
+                            if (phoneWid) {
+                                const phoneStr = widStr(phoneWid);
+                                pPhone = asStr(phoneWid.user) || (phoneStr ? phoneStr.split('@')[0] : '');
+                                if (!pName && coll) {
+                                    try {
+                                        pName = contactName(coll.get(phoneStr) || coll.get(phoneWid)
+                                            || (pPhone ? coll.get(pPhone) : null));
+                                    } catch (e) {}
+                                }
+                            }
+                            if (!pName && pPhone) pName = '+' + pPhone;
+
                             if (pName) {
                                 if (pId) participantMap[pId] = pName;
                                 if (pUser) participantMap[pUser] = pName;
+                                if (pPhone) participantMap[pPhone] = pName;
                             }
                         }
                     }
@@ -576,12 +893,14 @@ app.get('/api/chats/:chatId/messages', async (req, res) => {
                     if (window.Store && window.Store.Contact) {
                         const allContacts = window.Store.Contact.getModelsArray ? window.Store.Contact.getModelsArray() : (window.Store.Contact._models || []);
                         for (const c of allContacts) {
-                            const cName = c.name || c.pushname || c.formattedTitle || c.shortName;
+                            const cName = contactName(c);
                             if (cName && c.id) {
-                                const cId = c.id._serialized || c.id.$1 || String(c.id);
-                                const cUser = c.id.user || '';
-                                if (cId) participantMap[cId] = cName;
-                                if (cUser) participantMap[cUser] = cName;
+                                const cId = widStr(c.id);
+                                const cUser = asStr(c.id.user);
+                                // Do not overwrite a group-participant name, which is
+                                // more specific than a global contact entry.
+                                if (cId && !participantMap[cId]) participantMap[cId] = cName;
+                                if (cUser && !participantMap[cUser]) participantMap[cUser] = cName;
                             }
                         }
                     }
@@ -591,23 +910,41 @@ app.get('/api/chats/:chatId/messages', async (req, res) => {
                     let authorWid = m.author ? (m.author._serialized || m.author.$1 || String(m.author)) : (m.id && m.id.participant ? (m.id.participant._serialized || m.id.participant.$1 || String(m.id.participant)) : (m.from ? (m.from._serialized || String(m.from)) : ''));
                     let authorUser = m.author && m.author.user ? m.author.user : (m.id && m.id.participant && m.id.participant.user ? m.id.participant.user : '');
                     
-                    let authorName = participantMap[authorWid] || (authorUser ? participantMap[authorUser] : null);
+                    let authorName = asStr(participantMap[authorWid])
+                        || (authorUser ? asStr(participantMap[authorUser]) : '');
                     if (!authorName && window.Store && window.Store.Contact) {
                         try {
-                            const c = window.Store.Contact.get(authorWid) || (authorUser ? window.Store.Contact.get(authorUser) : null);
-                            if (c) {
-                                authorName = c.name || c.pushname || c.formattedTitle || c.shortName;
-                            }
+                            authorName = contactName(window.Store.Contact.get(authorWid)
+                                || (authorUser ? window.Store.Contact.get(authorUser) : null));
                         } catch (e) {}
                     }
                     if (!authorName) {
-                        authorName = m.notifyName || (m._data && m._data.notifyName) || (m.sender && (m.sender.name || m.sender.pushname || m.sender.formattedTitle)) || null;
+                        authorName = asStr(m.notifyName) || asStr(m._data && m._data.notifyName)
+                            || (m.sender && contactName(m.sender)) || '';
                     }
+                    // Resolve the sender's phone number so the client can show it
+                    // when no name is known - an @lid on screen is meaningless.
+                    let authorPhone = '';
+                    const phoneWid = phoneWidFromLid(authorWid);
+                    if (phoneWid) {
+                        const phoneStr = widStr(phoneWid);
+                        authorPhone = asStr(phoneWid.user) || (phoneStr ? phoneStr.split('@')[0] : '');
+                        if (!authorName && window.Store && window.Store.Contact) {
+                            try {
+                                authorName = contactName(window.Store.Contact.get(phoneStr));
+                            } catch (e) {}
+                        }
+                    } else if (authorWid && !authorWid.endsWith('@g.us')) {
+                        const bare = authorWid.split('@')[0];
+                        if (/^\d+$/.test(bare) && bare.length <= 15) authorPhone = bare;
+                    }
+                    authorName = authorName || null;
 
                     try {
                         const model = window.WWebJS.getMessageModel(m);
                         if (model) {
                             model.authorName = authorName || model.notifyName;
+                            model.authorPhone = authorPhone;
                             return model;
                         }
                     } catch (e) {}
@@ -619,6 +956,7 @@ app.get('/api/chats/:chatId/messages', async (req, res) => {
                         to: m.to ? (m.to._serialized || String(m.to)) : '',
                         author: m.author ? (m.author._serialized || String(m.author)) : (m.id && m.id.participant ? (m.id.participant._serialized || String(m.id.participant)) : null),
                         authorName: authorName,
+                        authorPhone: authorPhone,
                         body: m.body || (m.caption || ''),
                         type: m.type || 'chat',
                         timestamp: m.t || m.timestamp || Math.floor(Date.now() / 1000),
