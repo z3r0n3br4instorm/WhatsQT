@@ -487,21 +487,25 @@ function formatChat(chat) {
         phoneNumber = str(chat.id.user);
     }
 
-    return {
-        id: chatId,
-        name: chatName,
-        phoneNumber: phoneNumber,
-        isGroup: Boolean(chat.isGroup),
-        isReadOnly: Boolean(chat.isReadOnly),
-        unreadCount: chat.unreadCount || 0,
-        timestamp: chat.timestamp || (lastMsg ? lastMsg.timestamp : 0),
-        pinned: Boolean(chat.pinned),
-        archived: Boolean(chat.archived),
-        isMuted: Boolean(chat.isMuted),
-        lastMessage: lastMsg,
-        profilePicUrl: null
-    };
-}
+        const muteExp = chat.muteExpiration || (chat.mute ? chat.mute.expiration : 0) || 0;
+        const isMuted = Boolean(chat.isMuted || (muteExp === -1 || (muteExp > 0 && muteExp * 1000 > Date.now()) || (muteExp !== 0 && chat.mute && chat.mute.isMuted !== false)));
+
+        return {
+            id: chatId,
+            name: chatName,
+            phoneNumber: phoneNumber,
+            isGroup: Boolean(chat.isGroup),
+            isReadOnly: Boolean(chat.isReadOnly),
+            unreadCount: chat.unreadCount || 0,
+            timestamp: chat.timestamp || (lastMsg ? lastMsg.timestamp : 0),
+            pinned: Boolean(chat.pinned),
+            archived: Boolean(chat.archived),
+            isMuted: isMuted,
+            muteExpiration: muteExp,
+            lastMessage: lastMsg,
+            profilePicUrl: null
+        };
+    }
 
 // WebSocket Connection handler
 wss.on('connection', (ws) => {
@@ -741,6 +745,9 @@ app.get('/api/chats', async (req, res) => {
                         // they broadcast on their most recent message.
                         if (!name) name = lastNotifyName;
 
+                        const muteExp = c.mute ? (c.mute.expiration || 0) : 0;
+                        const isMuted = Boolean(c.isMuted || (muteExp === -1 || (muteExp > 0 && muteExp * 1000 > Date.now()) || (muteExp !== 0 && c.mute && c.mute.isMuted !== false)));
+
                         return {
                             id: cIdStr,
                             name: name,
@@ -751,7 +758,8 @@ app.get('/api/chats', async (req, res) => {
                             timestamp: chatTs,
                             pinned: isPinned,
                             archived: Boolean(c.archive || c.archived),
-                            isMuted: Boolean(c.mute && c.mute.expiration !== 0),
+                            isMuted: isMuted,
+                            muteExpiration: muteExp,
                             lastMessage: lastMsg,
                             profilePicUrl: null
                         };
@@ -1389,6 +1397,100 @@ app.post('/api/chats/:chatId/seen', async (req, res) => {
         res.json({ success: true });
     } catch (e) {
         res.status(500).json({ error: e.message });
+    }
+});
+
+// Mute a chat
+app.post('/api/chats/:chatId/mute', async (req, res) => {
+    if (clientState !== 'READY' || !client) {
+        return res.status(503).json({ error: 'WhatsApp client is not ready' });
+    }
+    try {
+        const { chatId } = req.params;
+        const { duration, unmuteDate: reqUnmuteDate } = req.body || {};
+
+        let unmuteDate = null;
+        let expirationTs = -1;
+        if (duration && typeof duration === 'number' && duration > 0) {
+            unmuteDate = new Date(Date.now() + duration * 1000);
+            expirationTs = Math.floor(unmuteDate.getTime() / 1000);
+        } else if (reqUnmuteDate) {
+            const rawTs = typeof reqUnmuteDate === 'number' ? reqUnmuteDate : new Date(reqUnmuteDate).getTime();
+            const secTs = rawTs > 10000000000 ? Math.floor(rawTs / 1000) : rawTs;
+            unmuteDate = new Date(secTs * 1000);
+            expirationTs = secTs;
+        }
+
+        let result = null;
+        try {
+            const chat = await client.getChatById(chatId);
+            if (chat) {
+                result = await chat.mute(unmuteDate);
+            }
+        } catch (err) {
+            console.warn(`[WhatsApp] chat.mute fallback for ${chatId}:`, err.message);
+        }
+
+        if (!result) {
+            result = await client._muteUnmuteChat(chatId, 'MUTE', expirationTs);
+        }
+
+        const finalExpiration = result && typeof result.muteExpiration !== 'undefined' ? result.muteExpiration : expirationTs;
+
+        broadcast('chat_mute_change', {
+            chatId: chatId,
+            isMuted: true,
+            muteExpiration: finalExpiration
+        });
+
+        res.json({
+            success: true,
+            chatId: chatId,
+            isMuted: true,
+            muteExpiration: finalExpiration
+        });
+    } catch (e) {
+        console.error(`[WhatsApp] Failed to mute chat ${req.params.chatId}:`, e);
+        res.status(500).json({ error: e.message || 'Failed to mute chat' });
+    }
+});
+
+// Unmute a chat
+app.post('/api/chats/:chatId/unmute', async (req, res) => {
+    if (clientState !== 'READY' || !client) {
+        return res.status(503).json({ error: 'WhatsApp client is not ready' });
+    }
+    try {
+        const { chatId } = req.params;
+        let result = null;
+        try {
+            const chat = await client.getChatById(chatId);
+            if (chat) {
+                result = await chat.unmute();
+            }
+        } catch (err) {
+            console.warn(`[WhatsApp] chat.unmute fallback for ${chatId}:`, err.message);
+        }
+
+        if (!result) {
+            result = await client._muteUnmuteChat(chatId, 'UNMUTE');
+        }
+
+        broadcast('chat_mute_change', {
+            chatId: chatId,
+            isMuted: false,
+            muteExpiration: 0
+        });
+
+        res.json({
+            success: true,
+            chatId: chatId,
+            isMuted: false,
+            muteExpiration: 0
+        });
+    } catch (e) {
+        console.error(`[WhatsApp] Failed to unmute chat ${req.params.chatId}:`, e);
+        res.status(500).json({ error: e.message || 'Failed to unmute chat' });
     }
 });
 

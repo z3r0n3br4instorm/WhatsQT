@@ -109,6 +109,7 @@ class WhatsAppAPI(QObject):
     message_received = pyqtSignal(dict)
     message_ack = pyqtSignal(dict)
     message_revoked = pyqtSignal(dict)
+    chat_mute_changed = pyqtSignal(dict)
     error_occurred = pyqtSignal(str)
 
     def __init__(self):
@@ -199,6 +200,9 @@ class WhatsAppAPI(QObject):
 
         elif event == "message_revoke":
             self.message_revoked.emit(data)
+
+        elif event == "chat_mute_change":
+            self.chat_mute_changed.emit(data)
 
     def _headers(self) -> dict:
         h = {"Content-Type": "application/json"}
@@ -303,6 +307,23 @@ class WhatsAppAPI(QObject):
         res = requests.get(url, headers=h, timeout=30)
         res.raise_for_status()
         return res.content
+
+    def mute_chat(self, chat_id: str, duration: int = None, unmute_date: int = None) -> dict:
+        url = f"{config.host_url}/api/chats/{chat_id}/mute"
+        payload = {}
+        if duration is not None:
+            payload["duration"] = duration
+        if unmute_date is not None:
+            payload["unmuteDate"] = unmute_date
+        res = requests.post(url, headers=self._headers(), json=payload, timeout=15)
+        res.raise_for_status()
+        return res.json()
+
+    def unmute_chat(self, chat_id: str) -> dict:
+        url = f"{config.host_url}/api/chats/{chat_id}/unmute"
+        res = requests.post(url, headers=self._headers(), timeout=15)
+        res.raise_for_status()
+        return res.json()
 
     def mark_seen(self, chat_id: str):
         if not chat_id or chat_id == "status@broadcast" or chat_id.endswith("@broadcast"):

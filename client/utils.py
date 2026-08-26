@@ -121,3 +121,47 @@ def sender_label(msg, fallback="Unknown contact") -> str:
         msg.get("authorPhone") or msg.get("senderPhone"),
         fallback=fallback,
     )
+
+
+def is_chat_muted(chat) -> bool:
+    """
+    Returns True if the given chat object (dict) is currently muted.
+    Handles boolean isMuted, numeric muteExpiration timestamps, and -1 (indefinite).
+    """
+    if not isinstance(chat, dict):
+        return False
+    exp = chat.get("muteExpiration", 0)
+    if isinstance(exp, (int, float)):
+        if exp == -1:
+            return True
+        if exp > 0:
+            import time
+            now_ts = time.time()
+            if exp > 10000000000:
+                exp = exp / 1000.0
+            return now_ts < exp
+
+    return bool(chat.get("isMuted"))
+
+
+def format_mute_expiration(exp) -> str:
+    """
+    Formats mute expiration timestamp for human display in UI tooltips and badges.
+    """
+    if not exp or exp == -1:
+        return "Muted indefinitely"
+    try:
+        from datetime import datetime
+        val = float(exp)
+        if val > 10000000000:
+            val = val / 1000.0
+        dt = datetime.fromtimestamp(val)
+        now = datetime.now()
+        if dt.date() == now.date():
+            return f"Muted until {dt.strftime('%I:%M %p').lstrip('0')}"
+        elif (dt.date() - now.date()).days == 1:
+            return f"Muted until tomorrow at {dt.strftime('%I:%M %p').lstrip('0')}"
+        else:
+            return f"Muted until {dt.strftime('%d/%m/%y %I:%M %p').lstrip('0')}"
+    except Exception:
+        return "Muted"

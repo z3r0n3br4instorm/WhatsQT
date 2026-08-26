@@ -23,7 +23,7 @@ from client.widgets.settings_dialog import SettingsDialog
 from client.widgets.auto_reply_dialog import AutoReplyDialog
 from client.widgets.reply_countdown import ReplyCountdown
 from client.auto_reply import engine as auto_reply_engine
-from client.utils import safe_extract_user, clean_name, display_name, sender_label
+from client.utils import safe_extract_user, clean_name, display_name, sender_label, is_chat_muted, format_mute_expiration
 
 class ChatListLoaderThread(QThread):
     chats_loaded = pyqtSignal(list)
@@ -151,6 +151,8 @@ class WhatsQTMainWindow(QMainWindow):
             }
         """)
         self.chat_list.itemClicked.connect(self._on_chat_selected)
+        self.chat_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.chat_list.customContextMenuRequested.connect(self._show_chat_context_menu)
         sidebar_layout.addWidget(self.chat_list)
 
         self.splitter.addWidget(self.sidebar_widget)
@@ -292,6 +294,25 @@ class WhatsQTMainWindow(QMainWindow):
         act_sync_pics.triggered.connect(self._sync_contact_pictures)
         chats_menu.addAction(act_sync_pics)
 
+        chats_menu.addSeparator()
+
+        self.mute_menu = chats_menu.addMenu("&Mute Active Chat")
+        act_mute_8h = QAction("For 8 Hours", self)
+        act_mute_8h.triggered.connect(lambda: self._mute_active_chat(8 * 3600))
+        self.mute_menu.addAction(act_mute_8h)
+
+        act_mute_1w = QAction("For 1 Week", self)
+        act_mute_1w.triggered.connect(lambda: self._mute_active_chat(7 * 24 * 3600))
+        self.mute_menu.addAction(act_mute_1w)
+
+        act_mute_always = QAction("Always", self)
+        act_mute_always.triggered.connect(lambda: self._mute_active_chat(None))
+        self.mute_menu.addAction(act_mute_always)
+
+        self.act_unmute_current = QAction("&Unmute Active Chat", self)
+        self.act_unmute_current.triggered.connect(self._unmute_active_chat)
+        chats_menu.addAction(self.act_unmute_current)
+
         # Tools Menu
         tools_menu = menubar.addMenu("&Tools")
 
@@ -352,6 +373,7 @@ class WhatsQTMainWindow(QMainWindow):
         api.ready.connect(self._on_ready)
         api.message_received.connect(self._on_message_received)
         api.message_ack.connect(self._on_message_ack)
+        api.chat_mute_changed.connect(self._on_chat_mute_changed)
         config.config_changed.connect(self._on_config_changed)
 
         self.auto_reply_engine = auto_reply_engine
@@ -778,8 +800,16 @@ class WhatsQTMainWindow(QMainWindow):
             if active_id and (active_id == chat_id or active_id.split("@")[0] == str(chat_id).split("@")[0]):
                 self.chat_view.append_message(msg)
 
-        # Show desktop notification & sound
-        if config.enable_notifications and not msg.get("fromMe"):
+        # Check if incoming chat is muted
+        is_muted = False
+        for chat in self.chats_data:
+            cid = chat.get("id")
+            if cid == chat_id or (cid and chat_id and cid.split("@")[0] == str(chat_id).split("@")[0]):
+                is_muted = is_chat_muted(chat)
+                break
+
+        # Show desktop notification & sound only if notifications enabled and NOT muted
+        if config.enable_notifications and not msg.get("fromMe") and not is_muted:
             body = msg.get("body") or f"[{msg.get('type', 'Media')}]"
             sender = sender_label(msg)
             self._send_desktop_notification(f"Message from {sender}", body)
@@ -866,6 +896,150 @@ class WhatsQTMainWindow(QMainWindow):
                 self.chat_view.avatar.pixmap = None
                 self.chat_view.avatar.load_avatar(cid, force_reload=True)
         self.status_bar.showMessage("Synchronizing contact pictures...", 3000)
+
+    def _show_chat_context_menu(self, pos):
+        item = self.chat_list.itemAt(pos)
+        if not item:
+            return
+        chat_id = item.data(Qt.ItemDataRole.UserRole)
+        if not chat_id:
+            return
+
+        chat_data = None
+        if chat_id in self.chat_items_map:
+            _, _, chat_data = self.chat_items_map[chat_id]
+        else:
+            for c in self.chats_data:
+                if c.get("id") == chat_id:
+                    chat_data = c
+                    break
+
+        if not chat_data:
+            return
+
+        menu = QMenu(self)
+        muted = is_chat_muted(chat_data)
+
+        from client.icons import get_icon, SVG_BELL, SVG_BELL_OFF
+
+        if muted:
+            act_unmute = QAction(get_icon(SVG_BELL, "#4caf50", "#81c784", 16), "Unmute notifications", self)
+            act_unmute.triggered.connect(lambda: self._unmute_chat(chat_id))
+            menu.addAction(act_unmute)
+        else:
+            mute_menu = menu.addMenu(get_icon(SVG_BELL_OFF, "#e0e2e8", "#ffffff", 16), "Mute notifications")
+
+            act_8h = QAction("For 8 Hours", self)
+            act_8h.triggered.connect(lambda: self._mute_chat(chat_id, duration=8 * 3600))
+            mute_menu.addAction(act_8h)
+
+            act_1w = QAction("For 1 Week", self)
+            act_1w.triggered.connect(lambda: self._mute_chat(chat_id, duration=7 * 24 * 3600))
+            mute_menu.addAction(act_1w)
+
+            act_always = QAction("Always", self)
+            act_always.triggered.connect(lambda: self._mute_chat(chat_id, duration=None))
+            mute_menu.addAction(act_always)
+
+        menu.addSeparator()
+
+        # Mark as read (if unread > 0)
+        unread = chat_data.get("unreadCount", 0)
+        if unread > 0:
+            act_mark_read = QAction("Mark as read", self)
+            act_mark_read.triggered.connect(lambda: self._mark_chat_read(chat_id))
+            menu.addAction(act_mark_read)
+
+        # Copy contact phone / ID
+        phone = chat_data.get("phoneNumber") or safe_extract_user(chat_id)
+        if phone:
+            act_copy_phone = QAction("Copy phone number", self)
+            act_copy_phone.triggered.connect(lambda: QApplication.clipboard().setText(phone))
+            menu.addAction(act_copy_phone)
+
+        act_copy_id = QAction("Copy chat ID", self)
+        act_copy_id.triggered.connect(lambda: QApplication.clipboard().setText(chat_id))
+        menu.addAction(act_copy_id)
+
+        menu.exec(self.chat_list.mapToGlobal(pos))
+
+    def _mark_chat_read(self, chat_id: str):
+        if not chat_id:
+            return
+        api.mark_seen(chat_id)
+        for chat in self.chats_data:
+            if chat.get("id") == chat_id:
+                chat["unreadCount"] = 0
+                if chat_id in self.chat_items_map:
+                    item, widget, _ = self.chat_items_map[chat_id]
+                    widget.update_data(chat)
+                    self.chat_items_map[chat_id] = (item, widget, chat)
+                break
+
+    def _mute_active_chat(self, duration: int = None):
+        if self.chat_view and self.chat_view.active_chat:
+            cid = self.chat_view.active_chat.get("id")
+            if cid:
+                self._mute_chat(cid, duration)
+
+    def _unmute_active_chat(self):
+        if self.chat_view and self.chat_view.active_chat:
+            cid = self.chat_view.active_chat.get("id")
+            if cid:
+                self._unmute_chat(cid)
+
+    def _mute_chat(self, chat_id: str, duration: int = None):
+        if not chat_id:
+            return
+        from client.thread_utils import run_in_background
+        def _task():
+            try:
+                api.mute_chat(chat_id, duration=duration)
+            except Exception as e:
+                print(f"[WhatsQT] Failed to mute chat {chat_id}:", e)
+        run_in_background(_task)
+
+        import time
+        exp = (int(time.time()) + duration) if duration else -1
+        self._apply_mute_change_to_chat(chat_id, is_muted=True, mute_expiration=exp)
+        self.status_bar.showMessage("Chat muted", 3000)
+
+    def _unmute_chat(self, chat_id: str):
+        if not chat_id:
+            return
+        from client.thread_utils import run_in_background
+        def _task():
+            try:
+                api.unmute_chat(chat_id)
+            except Exception as e:
+                print(f"[WhatsQT] Failed to unmute chat {chat_id}:", e)
+        run_in_background(_task)
+
+        self._apply_mute_change_to_chat(chat_id, is_muted=False, mute_expiration=0)
+        self.status_bar.showMessage("Chat unmuted", 3000)
+
+    def _apply_mute_change_to_chat(self, chat_id: str, is_muted: bool, mute_expiration: int):
+        for chat in self.chats_data:
+            cid = chat.get("id")
+            if cid == chat_id or (cid and chat_id and cid.split("@")[0] == chat_id.split("@")[0]):
+                chat["isMuted"] = is_muted
+                chat["muteExpiration"] = mute_expiration
+                if cid in self.chat_items_map:
+                    item, widget, _ = self.chat_items_map[cid]
+                    widget.update_data(chat)
+                    self.chat_items_map[cid] = (item, widget, chat)
+                break
+        if self.chat_view and self.chat_view.active_chat:
+            acid = self.chat_view.active_chat.get("id")
+            if acid == chat_id or (acid and chat_id and acid.split("@")[0] == chat_id.split("@")[0]):
+                self.chat_view.update_mute_state(is_muted, mute_expiration)
+
+    def _on_chat_mute_changed(self, data: dict):
+        chat_id = data.get("chatId")
+        is_muted = bool(data.get("isMuted"))
+        mute_exp = data.get("muteExpiration", 0)
+        if chat_id:
+            self._apply_mute_change_to_chat(chat_id, is_muted, mute_exp)
 
     def _show_about(self):
         QMessageBox.about(

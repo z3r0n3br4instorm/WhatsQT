@@ -5,7 +5,8 @@ from PyQt6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QLabel, QSizePoli
 from PyQt6.QtCore import Qt, QSize, QObject, QThread, pyqtSignal
 from PyQt6.QtGui import QPainter, QBrush, QColor, QFont, QPen, QPixmap, QPainterPath
 
-from client.utils import safe_extract_user, display_name
+from client.utils import safe_extract_user, display_name, is_chat_muted, format_mute_expiration
+from client.icons import render_svg_pixmap, SVG_BELL_OFF
 
 # Avatar loading is shared and bounded. Every chat row used to start its own
 # download thread on every re-render, and failures were never remembered, so a
@@ -281,18 +282,33 @@ class ChatItemWidget(QWidget):
         self.msg_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         bot_row.addWidget(self.msg_label, 1)
 
+        # Mute indicator icon
+        self.mute_icon_lbl = QLabel()
+        self.mute_icon_lbl.setFixedSize(14, 14)
+        self.mute_icon_lbl.setPixmap(render_svg_pixmap(SVG_BELL_OFF, "#8c929a", 14))
+        self.mute_icon_lbl.setScaledContents(True)
+        muted = is_chat_muted(self.chat_data)
+        self.mute_icon_lbl.setVisible(muted)
+        if muted:
+            self.mute_icon_lbl.setToolTip(format_mute_expiration(self.chat_data.get("muteExpiration")))
+        bot_row.addWidget(self.mute_icon_lbl, 0)
+
         unread = self.chat_data.get("unreadCount", 0)
         self.unread_label = QLabel(str(unread) if unread > 0 else "")
-        self.unread_label.setStyleSheet(
-            "background-color: #5c4e45; color: #ffffff; font-weight: bold; "
-            "font-size: 8pt; border-radius: 9px; padding: 1px 6px; min-width: 14px; text-align: center;"
-        )
+        self._update_unread_badge_style(unread, muted)
         self.unread_label.setVisible(unread > 0)
         bot_row.addWidget(self.unread_label, 0)
 
         text_layout.addLayout(bot_row)
         self.layout.addLayout(text_layout)
         self._load_avatar()
+
+    def _update_unread_badge_style(self, unread: int, muted: bool):
+        bg_color = "#50555e" if muted else "#5c4e45"
+        self.unread_label.setStyleSheet(
+            f"background-color: {bg_color}; color: #ffffff; font-weight: bold; "
+            "font-size: 8pt; border-radius: 9px; padding: 1px 6px; min-width: 14px; text-align: center;"
+        )
 
     def _load_avatar(self):
         # The avatar widget owns loading; it shares the bounded fetcher and its
@@ -316,8 +332,15 @@ class ChatItemWidget(QWidget):
 
         self.time_label.setText(self._format_timestamp(ts))
         self.msg_label.setText(self._format_last_msg(last_msg))
+
+        muted = is_chat_muted(chat_data)
+        self.mute_icon_lbl.setVisible(muted)
+        if muted:
+            self.mute_icon_lbl.setToolTip(format_mute_expiration(chat_data.get("muteExpiration")))
+
         unread = chat_data.get("unreadCount", 0)
         self.unread_label.setText(str(unread) if unread > 0 else "")
+        self._update_unread_badge_style(unread, muted)
         self.unread_label.setVisible(unread > 0)
         self._load_avatar()
 

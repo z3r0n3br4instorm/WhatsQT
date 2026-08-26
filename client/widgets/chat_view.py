@@ -6,15 +6,15 @@ Renders message bubbles, attachments, input bar, reply banner, and header using 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit,
     QPushButton, QScrollArea, QFrame, QFileDialog, QMessageBox,
-    QApplication, QDialog, QLineEdit
+    QApplication, QDialog, QLineEdit, QMenu
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QThread, QEvent, QSize, QMimeData
-from PyQt6.QtGui import QKeyEvent, QIcon, QPixmap, QImage, QCursor
+from PyQt6.QtGui import QKeyEvent, QIcon, QPixmap, QImage, QCursor, QAction
 
 from client.api import api
 from client.widgets.chat_item import AvatarWidget
 from client.widgets.message_bubble import MessageBubble
-from client.utils import safe_extract_user, display_name, sender_label
+from client.utils import safe_extract_user, display_name, sender_label, is_chat_muted, format_mute_expiration
 
 import os
 import time
@@ -327,6 +327,16 @@ class ChatView(QWidget):
 
         header_layout.addStretch()
 
+        from client.icons import get_icon, SVG_BELL, SVG_BELL_OFF
+        self.mute_btn = QPushButton()
+        self.mute_btn.setObjectName("iconButton")
+        self.mute_btn.setIcon(get_icon(SVG_BELL, "#a0a6b0", "#ffffff", 18))
+        self.mute_btn.setIconSize(QSize(18, 18))
+        self.mute_btn.setToolTip("Mute Notifications")
+        self.mute_btn.setFixedSize(32, 32)
+        self.mute_btn.clicked.connect(self._on_mute_btn_clicked)
+        header_layout.addWidget(self.mute_btn)
+
         self.sync_pic_btn = QPushButton("Sync Picture")
         self.sync_pic_btn.setToolTip("Sync contact picture")
         self.sync_pic_btn.setStyleSheet("padding: 4px 8px; font-size: 8.5pt;")
@@ -531,6 +541,92 @@ class ChatView(QWidget):
 
         main_layout.addWidget(self.input_frame)
 
+    def _on_mute_btn_clicked(self):
+        if not self.active_chat:
+            return
+        muted = is_chat_muted(self.active_chat)
+        menu = QMenu(self)
+
+        from client.icons import get_icon, SVG_BELL, SVG_BELL_OFF
+
+        if muted:
+            act_unmute = QAction(get_icon(SVG_BELL, "#4caf50", "#81c784", 16), "Unmute notifications", self)
+            act_unmute.triggered.connect(self._unmute_chat)
+            menu.addAction(act_unmute)
+        else:
+            act_8h = QAction("For 8 Hours", self)
+            act_8h.triggered.connect(lambda: self._mute_chat(8 * 3600))
+            menu.addAction(act_8h)
+
+            act_1w = QAction("For 1 Week", self)
+            act_1w.triggered.connect(lambda: self._mute_chat(7 * 24 * 3600))
+            menu.addAction(act_1w)
+
+            act_always = QAction("Always", self)
+            act_always.triggered.connect(lambda: self._mute_chat(None))
+            menu.addAction(act_always)
+
+        menu.exec(self.mute_btn.mapToGlobal(self.mute_btn.rect().bottomLeft()))
+
+    def _mute_chat(self, duration=None):
+        if not self.active_chat:
+            return
+        chat_id = self.active_chat.get("id")
+        if not chat_id:
+            return
+        from client.thread_utils import run_in_background
+        def _task():
+            try:
+                api.mute_chat(chat_id, duration=duration)
+            except Exception as e:
+                print(f"[WhatsQT] Failed to mute chat {chat_id}:", e)
+        run_in_background(_task)
+
+        self.active_chat["isMuted"] = True
+        self.active_chat["muteExpiration"] = (int(time.time()) + duration) if duration else -1
+        self._update_mute_ui()
+
+    def _unmute_chat(self):
+        if not self.active_chat:
+            return
+        chat_id = self.active_chat.get("id")
+        if not chat_id:
+            return
+        from client.thread_utils import run_in_background
+        def _task():
+            try:
+                api.unmute_chat(chat_id)
+            except Exception as e:
+                print(f"[WhatsQT] Failed to unmute chat {chat_id}:", e)
+        run_in_background(_task)
+
+        self.active_chat["isMuted"] = False
+        self.active_chat["muteExpiration"] = 0
+        self._update_mute_ui()
+
+    def _update_mute_ui(self):
+        if not hasattr(self, "mute_btn"):
+            return
+        if not self.active_chat:
+            self.mute_btn.setEnabled(False)
+            return
+        self.mute_btn.setEnabled(True)
+        muted = is_chat_muted(self.active_chat)
+        from client.icons import get_icon, SVG_BELL, SVG_BELL_OFF
+        if muted:
+            self.mute_btn.setIcon(get_icon(SVG_BELL_OFF, "#ff9800", "#ffb74d", 18))
+            exp_text = format_mute_expiration(self.active_chat.get("muteExpiration"))
+            self.mute_btn.setToolTip(f"{exp_text} (Click to unmute)")
+        else:
+            self.mute_btn.setIcon(get_icon(SVG_BELL, "#a0a6b0", "#ffffff", 18))
+            self.mute_btn.setToolTip("Mute Notifications")
+
+    def update_mute_state(self, is_muted: bool, mute_expiration: int):
+        if self.active_chat:
+            self.active_chat["isMuted"] = is_muted
+            self.active_chat["muteExpiration"] = mute_expiration
+            self._update_mute_ui()
+
     def load_chat(self, chat_data: dict):
         chat_id = chat_data.get("id")
         if not chat_id or chat_id == "status@broadcast" or chat_id.endswith("@broadcast"):
@@ -543,6 +639,7 @@ class ChatView(QWidget):
         self.avatar.load_avatar(chat_id)
         self.contact_name_lbl.setText(name)
         self.contact_status_lbl.setText("Group" if is_group else "Online")
+        self._update_mute_ui()
         self.clear_reply()
 
         # Clear previous chat bubbles immediately
