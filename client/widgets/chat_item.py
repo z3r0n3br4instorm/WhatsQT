@@ -24,23 +24,26 @@ class AvatarDownloaderThread(QThread):
 
     def run(self):
         try:
+            import urllib.parse
             from client.config import config
             headers = {}
             if config.auth_token:
                 headers["x-auth-token"] = config.auth_token
+            safe_cid = urllib.parse.quote(str(self.chat_id), safe="")
+
             # 1. Try direct avatar stream endpoint
-            res = requests.get(f"{config.host_url}/api/chats/{self.chat_id}/avatar", headers=headers, timeout=6)
+            res = requests.get(f"{config.host_url}/api/chats/{safe_cid}/avatar", headers=headers, timeout=10)
             if res.status_code == 200 and res.content and len(res.content) > 100:
                 self.avatar_loaded.emit(res.content, self.chat_id)
                 return
 
             # 2. Fallback to profile-pic URL
-            res2 = requests.get(f"{config.host_url}/api/chats/{self.chat_id}/profile-pic", headers=headers, timeout=5)
+            res2 = requests.get(f"{config.host_url}/api/chats/{safe_cid}/profile-pic", headers=headers, timeout=8)
             if res2.status_code == 200:
                 pic_url = res2.json().get("url")
                 if pic_url:
-                    img_res = requests.get(pic_url, timeout=5)
-                    if img_res.status_code == 200 and img_res.content:
+                    img_res = requests.get(pic_url, timeout=8)
+                    if img_res.status_code == 200 and img_res.content and len(img_res.content) > 100:
                         self.avatar_loaded.emit(img_res.content, self.chat_id)
                         return
         except Exception:
@@ -206,13 +209,17 @@ class AvatarWidget(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
         rect = self.rect().adjusted(1, 1, -1, -1)
         if self.pixmap and not self.pixmap.isNull():
             path = QPainterPath()
             path.addEllipse(rect.toRectF())
             painter.setClipPath(path)
-            painter.drawPixmap(rect, self.pixmap)
+            scaled = self.pixmap.scaled(rect.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+            x_off = (scaled.width() - rect.width()) // 2
+            y_off = (scaled.height() - rect.height()) // 2
+            painter.drawPixmap(rect.x() - x_off, rect.y() - y_off, scaled)
         else:
             bg_color = self._get_bg_color()
             painter.setBrush(QBrush(bg_color))

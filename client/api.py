@@ -337,6 +337,13 @@ class WhatsAppAPI(QObject):
                 pass
         run_in_background(_task)
 
+    def clear_avatar_cache(self):
+        try:
+            url = f"{config.host_url}/api/chats/clear-avatar-cache"
+            requests.post(url, headers=self._headers(), timeout=5)
+        except Exception:
+            pass
+
     def request_restart(self) -> dict:
         url = f"{config.host_url}/api/auth/restart"
         res = requests.post(url, headers=self._headers(), timeout=10)

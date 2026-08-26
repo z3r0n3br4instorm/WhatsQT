@@ -887,6 +887,7 @@ class WhatsQTMainWindow(QMainWindow):
     def _sync_contact_pictures(self):
         from client.widgets.chat_item import clear_avatar_cache
         clear_avatar_cache()
+        api.clear_avatar_cache()
         for chat_id, (item, widget, chat) in self.chat_items_map.items():
             widget.avatar.pixmap = None
             widget.avatar.load_avatar(chat_id, force_reload=True)

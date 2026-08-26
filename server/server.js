@@ -1494,6 +1494,163 @@ app.post('/api/chats/:chatId/unmute', async (req, res) => {
     }
 });
 
+const avatarCache = new Map(); // targetId -> { url: string, buffer: Buffer, at: number }
+const AVATAR_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+// Helper to get profile picture URL reliably for contacts, groups, lids, etc.
+async function getProfilePicUrlRobust(targetId) {
+    if (!targetId) return null;
+
+    const cached = avatarCache.get(targetId);
+    if (cached && cached.url && (Date.now() - cached.at < AVATAR_TTL_MS)) {
+        return cached.url;
+    }
+
+    if (!client || !client.pupPage || clientState !== 'READY') {
+        return null;
+    }
+
+    try {
+        const picUrl = await client.pupPage.evaluate(async (target) => {
+            if (!target) return null;
+
+            const widFactory = window.require ? window.require('WAWebWidFactory') : null;
+            let wid = null;
+            try {
+                if (widFactory && widFactory.createWid) {
+                    wid = widFactory.createWid(target);
+                }
+            } catch (e) {}
+
+            // Map @lid identifier back to phone wid if applicable
+            let phoneWid = null;
+            if (target.endsWith('@lid')) {
+                try {
+                    const contactApi = window.require ? window.require('WAWebApiContact') : null;
+                    if (contactApi && contactApi.getPhoneNumber && wid) {
+                        phoneWid = contactApi.getPhoneNumber(wid) || null;
+                    }
+                } catch (e) {}
+            }
+
+            const extractUrl = (obj) => {
+                if (!obj) return null;
+                if (typeof obj === 'string' && obj.startsWith('http')) return obj;
+                const candidates = [
+                    obj.eurl,
+                    obj.imgFull,
+                    obj.img,
+                    obj.raw,
+                    obj.attributes?.eurl,
+                    obj.attributes?.imgFull,
+                    obj.attributes?.img,
+                    obj.attributes?.raw,
+                    obj.preview
+                ];
+                for (const c of candidates) {
+                    if (typeof c === 'string' && c.startsWith('http')) return c;
+                }
+                return null;
+            };
+
+            const collections = (window.require ? window.require('WAWebCollections') : null) || window.Store || {};
+            const ProfilePicThumb = collections.ProfilePicThumb || window.Store?.ProfilePicThumb;
+            const ContactColl = collections.Contact || window.Store?.Contact;
+            const ChatColl = collections.Chat || window.Store?.Chat;
+
+            // 1. Check ProfilePicThumb collection
+            if (ProfilePicThumb) {
+                let ppt = null;
+                if (wid) {
+                    try { ppt = ProfilePicThumb.get(wid) || (typeof ProfilePicThumb.find === 'function' ? await ProfilePicThumb.find(wid) : null); } catch (e) {}
+                }
+                if (!ppt && phoneWid) {
+                    try { ppt = ProfilePicThumb.get(phoneWid) || (typeof ProfilePicThumb.find === 'function' ? await ProfilePicThumb.find(phoneWid) : null); } catch (e) {}
+                }
+                if (!ppt) {
+                    try { ppt = ProfilePicThumb.get(target); } catch (e) {}
+                }
+                const url = extractUrl(ppt);
+                if (url) return url;
+            }
+
+            // 2. Check Contact / Chat models
+            const contact = (ContactColl && wid ? ContactColl.get(wid) : null) ||
+                            (ContactColl && phoneWid ? ContactColl.get(phoneWid) : null) ||
+                            (ContactColl ? ContactColl.get(target) : null);
+
+            const chat = (ChatColl && wid ? ChatColl.get(wid) : null) ||
+                         (ChatColl && phoneWid ? ChatColl.get(phoneWid) : null) ||
+                         (ChatColl ? ChatColl.get(target) : null);
+
+            const thumbObj = (contact && (contact.profilePicThumbObj || contact.profilePicThumb)) ||
+                             (chat && (chat.profilePicThumbObj || chat.profilePicThumb || (chat.contact && (chat.contact.profilePicThumbObj || chat.contact.profilePicThumb))));
+            const url2 = extractUrl(thumbObj);
+            if (url2) return url2;
+
+            // 3. For groups: WAWebGroupProfilePicThumbBridge or group metadata
+            if (target.endsWith('@g.us')) {
+                try {
+                    const groupBridge = window.require ? window.require('WAWebGroupProfilePicThumbBridge') : null;
+                    if (groupBridge && groupBridge.requestProfilePicFromServer && wid) {
+                        const res = await groupBridge.requestProfilePicFromServer(wid);
+                        const url = extractUrl(res);
+                        if (url) return url;
+                    }
+                } catch (e) {}
+
+                try {
+                    const gm = chat?.groupMetadata || (window.Store && window.Store.GroupMetadata && window.Store.GroupMetadata.get(target));
+                    if (gm && gm.picture) {
+                        const url = extractUrl(gm.picture);
+                        if (url) return url;
+                    }
+                } catch (e) {}
+            }
+
+            // 4. For contacts: WAWebContactProfilePicThumbBridge
+            try {
+                const contactBridge = window.require ? (window.require('WAWebContactProfilePicThumbBridge') || window.require('WAWebProfilePicThumbBridge')) : null;
+                if (contactBridge && contactBridge.requestProfilePicFromServer) {
+                    const targetObj = chat || contact || (wid ? { id: wid } : null);
+                    if (targetObj) {
+                        const res = await contactBridge.requestProfilePicFromServer(targetObj);
+                        const url = extractUrl(res);
+                        if (url) return url;
+                    }
+                }
+            } catch (e) {}
+
+            return null;
+        }, targetId);
+
+        if (picUrl) {
+            avatarCache.set(targetId, { url: picUrl, buffer: cached?.buffer || null, at: Date.now() });
+            return picUrl;
+        }
+
+        // 5. Fallback to client.getProfilePicUrl
+        try {
+            const fallback = await client.getProfilePicUrl(targetId);
+            if (fallback && typeof fallback === 'string' && fallback.startsWith('http')) {
+                avatarCache.set(targetId, { url: fallback, buffer: cached?.buffer || null, at: Date.now() });
+                return fallback;
+            }
+        } catch (e) {}
+
+        return null;
+    } catch (err) {
+        console.warn(`[WhatsApp] Failed to resolve profile pic for ${targetId}:`, err.message);
+        return null;
+    }
+}
+
+// Clear server avatar cache
+app.post('/api/chats/clear-avatar-cache', (req, res) => {
+    avatarCache.clear();
+    res.json({ success: true, message: 'Avatar cache cleared' });
+});
+
 // Get contact / user profile picture
 app.get('/api/contacts/:contactId/picture', async (req, res) => {
     if (clientState !== 'READY' || !client) {
@@ -1501,10 +1658,7 @@ app.get('/api/contacts/:contactId/picture', async (req, res) => {
     }
     try {
         const { contactId } = req.params;
-        let picUrl = null;
-        try {
-            picUrl = await client.getProfilePicUrl(contactId);
-        } catch (e) {}
+        const picUrl = await getProfilePicUrlRobust(contactId);
         if (!picUrl) {
             return res.status(404).json({ error: 'No profile picture' });
         }
@@ -1521,23 +1675,7 @@ app.get('/api/chats/:chatId/profile-pic', async (req, res) => {
     }
     try {
         const { chatId } = req.params;
-        let picUrl = null;
-        try {
-            picUrl = await client.getProfilePicUrl(chatId);
-        } catch (e) {}
-
-        if (!picUrl) {
-            picUrl = await client.pupPage.evaluate(async (targetId) => {
-                try {
-                    const contact = window.Store?.Contact?.get(targetId) || window.Store?.Chat?.get(targetId)?.contact;
-                    if (contact && contact.profilePicThumbObj) {
-                        return contact.profilePicThumbObj.eurl || null;
-                    }
-                } catch (e) {}
-                return null;
-            }, chatId);
-        }
-
+        const picUrl = await getProfilePicUrlRobust(chatId);
         if (!picUrl) {
             return res.status(404).json({ error: 'No profile picture' });
         }
@@ -1554,59 +1692,69 @@ app.get('/api/chats/:chatId/avatar', async (req, res) => {
     }
     try {
         const { chatId } = req.params;
-        let picUrl = null;
-        try {
-            picUrl = await client.getProfilePicUrl(chatId);
-        } catch (e) {}
 
-        if (!picUrl) {
-            picUrl = await client.pupPage.evaluate(async (targetId) => {
-                try {
-                    const contact = window.Store?.Contact?.get(targetId) || window.Store?.Chat?.get(targetId)?.contact;
-                    if (contact && contact.profilePicThumbObj) {
-                        return contact.profilePicThumbObj.eurl || contact.profilePicThumbObj.img || null;
-                    }
-                } catch (e) {}
-                return null;
-            }, chatId);
+        const cached = avatarCache.get(chatId);
+        if (cached && cached.buffer && (Date.now() - cached.at < AVATAR_TTL_MS)) {
+            res.set('Content-Type', 'image/jpeg');
+            res.set('Cache-Control', 'public, max-age=86400');
+            return res.send(cached.buffer);
         }
+
+        const picUrl = await getProfilePicUrlRobust(chatId);
 
         if (!picUrl) {
             return res.status(404).send('No profile picture');
         }
 
-        // Fetch inside page context to guarantee authorization & cookies
-        const b64 = await client.pupPage.evaluate(async (url) => {
-            try {
-                const response = await fetch(url);
-                const blob = await response.blob();
-                return new Promise((resolve) => {
-                    const reader = new FileReader();
-                    reader.onloadend = () => resolve(reader.result);
-                    reader.readAsDataURL(blob);
-                });
-            } catch (e) {
-                return null;
+        // Try direct Node fetch first (handles CDN tokens & cross-origin cleanly)
+        try {
+            const nodeResp = await fetch(picUrl, {
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                    'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8'
+                }
+            });
+            if (nodeResp.ok) {
+                const arrayBuf = await nodeResp.arrayBuffer();
+                if (arrayBuf && arrayBuf.byteLength > 100) {
+                    const buf = Buffer.from(arrayBuf);
+                    avatarCache.set(chatId, { url: picUrl, buffer: buf, at: Date.now() });
+                    res.set('Content-Type', 'image/jpeg');
+                    res.set('Cache-Control', 'public, max-age=86400');
+                    return res.send(buf);
+                }
             }
-        }, picUrl);
+        } catch (fetchErr) {}
 
-        if (b64 && b64.includes('base64,')) {
-            const buffer = Buffer.from(b64.split('base64,')[1], 'base64');
-            res.set('Content-Type', 'image/jpeg');
-            res.set('Cache-Control', 'public, max-age=86400');
-            return res.send(buffer);
-        }
+        // Fallback: fetch inside page context
+        try {
+            const b64 = await client.pupPage.evaluate(async (url) => {
+                try {
+                    const response = await fetch(url);
+                    if (!response.ok) return null;
+                    const blob = await response.blob();
+                    return new Promise((resolve) => {
+                        const reader = new FileReader();
+                        reader.onloadend = () => resolve(reader.result);
+                        reader.readAsDataURL(blob);
+                    });
+                } catch (e) {
+                    return null;
+                }
+            }, picUrl);
 
-        // Fallback: direct node fetch
-        const nodeResp = await fetch(picUrl);
-        if (nodeResp.ok) {
-            const arrayBuf = await nodeResp.arrayBuffer();
-            res.set('Content-Type', 'image/jpeg');
-            return res.send(Buffer.from(arrayBuf));
-        }
+            if (b64 && b64.includes('base64,')) {
+                const buffer = Buffer.from(b64.split('base64,')[1], 'base64');
+                avatarCache.set(chatId, { url: picUrl, buffer: buffer, at: Date.now() });
+                res.set('Content-Type', 'image/jpeg');
+                res.set('Cache-Control', 'public, max-age=86400');
+                return res.send(buffer);
+            }
+        } catch (evalErr) {}
 
         res.status(404).send('Could not fetch avatar data');
     } catch (e) {
+        console.error(`[WhatsApp] Avatar error for ${req.params.chatId}:`, e);
         res.status(500).send(e.message);
     }
 });
