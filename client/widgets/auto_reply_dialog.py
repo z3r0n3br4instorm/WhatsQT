@@ -24,11 +24,9 @@ from client.config import (
 )
 from client import auto_reply as ar
 from client.utils import safe_extract_user, display_name
+from client.theme import current_theme
 
-GROUP_BOX_STYLE = (
-    "QGroupBox { font-weight: bold; border: 1px solid #333842; "
-    "margin-top: 6px; padding-top: 10px; }"
-)
+GROUP_BOX_STYLE = ""
 
 LEVEL_COLOURS = {
     "info": "#8c929a",
@@ -99,8 +97,11 @@ class AutoReplyDialog(QDialog):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
 
+        from client.theme import current_theme
+        theme = current_theme()
+
         header = QLabel("Auto Reply Mode")
-        header.setStyleSheet("font-size: 14pt; font-weight: bold; color: #5c4e45;")
+        header.setStyleSheet(f"font-size: 14pt; font-weight: bold; color: {theme.accent};")
         layout.addWidget(header)
 
         sub = QLabel(
@@ -108,11 +109,11 @@ class AutoReplyDialog(QDialog):
             "texting style, then sent from your WhatsApp account."
         )
         sub.setWordWrap(True)
-        sub.setStyleSheet("color: #8c929a; font-size: 9pt;")
+        sub.setStyleSheet(f"color: {theme.text_secondary}; font-size: 9pt;")
         layout.addWidget(sub)
 
         self.enable_cb = QCheckBox("Enable Auto Reply Mode")
-        self.enable_cb.setStyleSheet("font-weight: bold; color: #e0e2e8;")
+        self.enable_cb.setStyleSheet("font-weight: bold;")
         self.enable_cb.toggled.connect(self._refresh_status)
         layout.addWidget(self.enable_cb)
 
@@ -183,13 +184,10 @@ class AutoReplyDialog(QDialog):
         pv.addLayout(search_row)
 
         self.chat_list = QListWidget()
-        self.chat_list.setStyleSheet(
-            "QListWidget { background-color: #1d2024; border: 1px solid #333842; }"
-        )
         pv.addWidget(self.chat_list)
 
         self.selected_count_lbl = QLabel("")
-        self.selected_count_lbl.setStyleSheet("color: #8c929a; font-size: 9pt;")
+        self.selected_count_lbl.setStyleSheet(f"color: {current_theme().text_muted}; font-size: 9pt;")
         pv.addWidget(self.selected_count_lbl)
 
         self.chat_list.itemChanged.connect(self._update_selected_count)
@@ -210,7 +208,7 @@ class AutoReplyDialog(QDialog):
             "WhatsQT converts it into an agy SKILL so replies sound like you."
         )
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: #8c929a; font-size: 9pt;")
+        hint.setStyleSheet(f"color: {current_theme().text_muted}; font-size: 9pt;")
         fv.addWidget(hint)
 
         row = QHBoxLayout()
@@ -377,9 +375,11 @@ class AutoReplyDialog(QDialog):
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(500)
         self.log_view.setPlaceholderText("Auto reply activity appears here while the dialog is open.")
+        from client.theme import current_theme
+        theme = current_theme()
         self.log_view.setStyleSheet(
-            "QPlainTextEdit { background-color: #16191d; border: 1px solid #333842; "
-            "font-family: 'Fira Mono', monospace; font-size: 9pt; }"
+            f"QPlainTextEdit {{ background-color: {theme.bg_input}; border: 1px solid {theme.border}; "
+            f"color: {theme.text_primary}; font-family: 'Fira Mono', monospace; font-size: 9pt; }}"
         )
         v.addWidget(self.log_view)
         clear = QPushButton("Clear log")
@@ -531,7 +531,7 @@ class AutoReplyDialog(QDialog):
     def _refresh_status(self, *args):
         if not self.enable_cb.isChecked():
             self.status_lbl.setText("Auto Reply Mode is off. Incoming messages are left alone.")
-            self.status_lbl.setStyleSheet("color: #8c929a; font-size: 9pt;")
+            self.status_lbl.setStyleSheet(f"color: {current_theme().text_muted}; font-size: 9pt;")
             return
 
         problems = []

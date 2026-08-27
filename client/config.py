@@ -31,7 +31,7 @@ class ConfigManager(QObject):
         if not self.settings.contains("auth_token"):
             self.settings.setValue("auth_token", "")
         if not self.settings.contains("theme"):
-            self.settings.setValue("theme", "natura_dark")
+            self.settings.setValue("theme", "qt")
         if not self.settings.contains("auto_connect"):
             self.settings.setValue("auto_connect", True)
         if not self.settings.contains("enable_notifications"):
@@ -102,7 +102,10 @@ class ConfigManager(QObject):
 
     @property
     def theme(self) -> str:
-        return str(self.settings.value("theme", "natura_dark"))
+        val = str(self.settings.value("theme", "qt"))
+        if val == "system":
+            return "qt"
+        return val
 
     @theme.setter
     def theme(self, value: str):

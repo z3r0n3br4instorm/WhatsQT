@@ -19,52 +19,58 @@ class ForwardMessageDialog(QDialog):
         self.message_id = message_id
         self.chats = chats or []
         self.selected_chat_id = None
+        from client.theme import current_theme
+        theme = current_theme()
+
         self.setWindowTitle("Forward Message")
         self.setFixedSize(380, 460)
-        self.setStyleSheet("""
-            QDialog {
-                background-color: #1a1e24;
-                border: 1px solid #5c4e45;
-                border-radius: 6px;
-            }
-            QLineEdit {
-                background-color: #101418;
-                color: #ffffff;
-                border: 1px solid #333842;
-                border-radius: 4px;
+        self.setStyleSheet(f"""
+            QDialog {{
+                background-color: {theme.bg_window};
+                border: 1px solid {theme.border};
+                border-radius: {theme.border_radius};
+            }}
+            QLineEdit {{
+                background-color: {theme.bg_input};
+                color: {theme.text_primary};
+                border: 1px solid {theme.border};
+                border-radius: {theme.border_radius};
                 padding: 6px 10px;
                 font-size: 9.5pt;
-            }
-            QLineEdit:focus {
-                border-color: #5c4e45;
-            }
-            QListWidget {
-                background-color: #101418;
-                border: 1px solid #2d333b;
-                border-radius: 4px;
-                color: #e0e2e8;
-            }
-            QListWidget::item {
+            }}
+            QLineEdit:focus {{
+                border-color: {theme.accent};
+            }}
+            QListWidget {{
+                background-color: {theme.bg_input};
+                border: 1px solid {theme.border};
+                border-radius: {theme.border_radius};
+                color: {theme.text_primary};
+            }}
+            QListWidget::item {{
                 padding: 8px;
-                border-bottom: 1px solid #1a1e24;
-            }
-            QListWidget::item:selected {
-                background-color: #5c4e45;
-                color: #ffffff;
-            }
-            QListWidget::item:hover {
-                background-color: #242930;
-            }
+                border-bottom: 1px solid {theme.border_subtle};
+            }}
+            QListWidget::item:selected {{
+                background-color: {theme.accent};
+                color: {theme.accent_text};
+            }}
+            QListWidget::item:hover {{
+                background-color: {theme.bg_item_hover};
+            }}
         """)
         self._init_ui()
 
     def _init_ui(self):
+        from client.theme import current_theme
+        theme = current_theme()
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(10)
 
         title = QLabel("Forward Message To:")
-        title.setStyleSheet("font-weight: bold; font-size: 11pt; color: #f9f2ee;")
+        title.setStyleSheet(f"font-weight: bold; font-size: 11pt; color: {theme.text_primary};")
         layout.addWidget(title)
 
         self.search_edit = QLineEdit()
@@ -86,7 +92,8 @@ class ForwardMessageDialog(QDialog):
         btn_box.addWidget(cancel_btn)
 
         self.forward_btn = QPushButton("Forward")
-        self.forward_btn.setStyleSheet("background-color: #5c4e45; color: #ffffff; font-weight: bold; padding: 6px 16px;")
+        self.forward_btn.setObjectName("primaryButton")
+        self.forward_btn.setStyleSheet(f"background-color: {theme.accent}; color: {theme.accent_text}; font-weight: bold; padding: 6px 16px;")
         self.forward_btn.clicked.connect(self._on_forward)
         btn_box.addWidget(self.forward_btn)
 

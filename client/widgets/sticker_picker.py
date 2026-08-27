@@ -17,6 +17,7 @@ from PyQt6.QtGui import QPixmap, QCursor, QPainter
 from client.config import config
 from client.api import api
 from client.icons import get_icon, SVG_STICKER, SVG_STAR, SVG_REFRESH
+from client.theme import current_theme
 
 STARRED_STICKERS_FILE = os.path.expanduser("~/.config/whatsqt/starred_stickers.json")
 
@@ -90,17 +91,21 @@ class SingleStickerItem(QLabel):
         self.setFixedSize(72, 72)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.setStyleSheet("""
-            QLabel {
-                background-color: #1a1e24;
-                border: 1px solid #2d333b;
+
+        from client.theme import current_theme
+        theme = current_theme()
+
+        self.setStyleSheet(f"""
+            QLabel {{
+                background-color: {theme.bg_card};
+                border: 1px solid {theme.border_subtle};
                 border-radius: 6px;
                 padding: 4px;
-            }
-            QLabel:hover {
-                background-color: #2c333e;
-                border: 1px solid #5c4e45;
-            }
+            }}
+            QLabel:hover {{
+                background-color: {theme.bg_item_hover};
+                border: 1px solid {theme.accent};
+            }}
         """)
         self._load_image()
 
@@ -142,34 +147,41 @@ class StickerPickerPopover(QDialog):
         super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
         self.setFixedSize(360, 420)
         self.setObjectName("stickerPopover")
-        self.setStyleSheet("""
-            QDialog#stickerPopover {
-                background-color: #14171a;
-                border: 1px solid #5c4e45;
-                border-radius: 8px;
-            }
-            QTabWidget::pane {
-                border: 1px solid #2d333b;
-                background-color: #101418;
+
+        from client.theme import current_theme
+        theme = current_theme()
+
+        self.setStyleSheet(f"""
+            QDialog#stickerPopover {{
+                background-color: {theme.bg_window};
+                border: 1px solid {theme.border};
+                border-radius: {theme.border_radius};
+            }}
+            QTabWidget::pane {{
+                border: 1px solid {theme.border_subtle};
+                background-color: {theme.bg_chat};
                 border-radius: 4px;
-            }
-            QTabBar::tab {
-                background-color: #1d2024;
-                color: #a0a6b0;
+            }}
+            QTabBar::tab {{
+                background-color: {theme.bg_card};
+                color: {theme.text_secondary};
                 padding: 6px 14px;
                 border-top-left-radius: 4px;
                 border-top-right-radius: 4px;
                 font-size: 9pt;
                 font-weight: bold;
-            }
-            QTabBar::tab:selected {
-                background-color: #5c4e45;
-                color: #ffffff;
-            }
+            }}
+            QTabBar::tab:selected {{
+                background-color: {theme.accent};
+                color: {theme.accent_text};
+            }}
         """)
         self._init_ui()
 
     def _init_ui(self):
+        from client.theme import current_theme
+        theme = current_theme()
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
@@ -177,21 +189,21 @@ class StickerPickerPopover(QDialog):
         # Header
         hdr = QHBoxLayout()
         title = QLabel("Stickers")
-        title.setStyleSheet("font-weight: bold; font-size: 10pt; color: #f0f2f5;")
+        title.setStyleSheet(f"font-weight: bold; font-size: 10pt; color: {theme.text_primary};")
         hdr.addWidget(title)
         hdr.addStretch()
 
         sync_btn = QPushButton()
-        sync_btn.setIcon(get_icon(SVG_REFRESH, "#a0a6b0", "#ffffff", 16))
+        sync_btn.setIcon(get_icon(SVG_REFRESH, theme.text_secondary, theme.text_primary, 16))
         sync_btn.setToolTip("Sync latest stickers from WhatsApp")
         sync_btn.setFixedSize(26, 26)
-        sync_btn.setStyleSheet("background: #1d2024; border: 1px solid #333842; border-radius: 4px;")
+        sync_btn.setStyleSheet(f"background: {theme.bg_card}; border: 1px solid {theme.border_subtle}; border-radius: 4px;")
         sync_btn.clicked.connect(self.fetch_stickers)
         hdr.addWidget(sync_btn)
 
-        close_btn = QPushButton("x")
+        close_btn = QPushButton("✕")
         close_btn.setFixedSize(24, 24)
-        close_btn.setStyleSheet("background: transparent; border: none; color: #8c929a; font-weight: bold;")
+        close_btn.setStyleSheet(f"background: transparent; border: none; color: {theme.text_muted}; font-weight: bold;")
         close_btn.clicked.connect(self.close)
         hdr.addWidget(close_btn)
 
@@ -235,7 +247,7 @@ class StickerPickerPopover(QDialog):
         if not favorites:
             empty_lbl = QLabel("No favorite stickers yet.\nRight-click any sticker in chat to star it!")
             empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            empty_lbl.setStyleSheet("color: #8c929a; font-size: 8.5pt;")
+            empty_lbl.setStyleSheet(f"color: {current_theme().text_muted}; font-size: 8.5pt;")
             self.fav_grid.addWidget(empty_lbl, 0, 0, 1, 4)
             return
 
@@ -260,7 +272,7 @@ class StickerPickerPopover(QDialog):
         if not stickers:
             empty_lbl = QLabel("No stickers found on linked session.\nSend or receive stickers to sync.")
             empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            empty_lbl.setStyleSheet("color: #8c929a; font-size: 8.5pt;")
+            empty_lbl.setStyleSheet(f"color: {current_theme().text_muted}; font-size: 8.5pt;")
             self.synced_grid.addWidget(empty_lbl, 0, 0, 1, 4)
             return
 

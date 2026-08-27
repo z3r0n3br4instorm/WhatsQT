@@ -6,7 +6,9 @@ cd "$DIR/server"
 
 # Default configuration if not provided in environment
 export PORT="${PORT:-3000}"
-export HOST="${HOST:-0.0.0.0}"
+# Loopback by default so a bare-metal server is not exposed to the network.
+# Override with HOST=0.0.0.0 (and set AUTH_TOKEN) to serve other machines.
+export HOST="${HOST:-127.0.0.1}"
 
 echo "Starting WhatsQT WhatsApp Web Server on ${HOST}:${PORT}..."
 exec node server.js

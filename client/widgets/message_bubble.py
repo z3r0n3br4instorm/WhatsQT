@@ -61,48 +61,12 @@ class AudioPlayerWidget(QFrame):
         self.is_loading = False
         self.setFixedWidth(240)
 
-        self.setStyleSheet("""
-            QFrame {
-                background-color: #14171a;
-                border: 1px solid #2d333b;
-                border-radius: 6px;
-            }
-            QSlider::groove:horizontal {
-                height: 4px;
-                background: #333842;
-                border-radius: 2px;
-            }
-            QSlider::sub-page:horizontal {
-                background: #5c4e45;
-                border-radius: 2px;
-            }
-            QSlider::handle:horizontal {
-                background: #ffffff;
-                width: 10px;
-                margin-top: -3px;
-                margin-bottom: -3px;
-                border-radius: 5px;
-            }
-        """)
-
         layout = QHBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 6)
         layout.setSpacing(8)
 
         self.play_btn = QPushButton()
         self.play_btn.setFixedSize(30, 30)
-        self.play_btn.setIcon(get_icon(SVG_PLAY, "#ffffff", "#ffffff", 14))
-        self.play_btn.setIconSize(QSize(14, 14))
-        self.play_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #5c4e45;
-                border-radius: 15px;
-                border: none;
-            }
-            QPushButton:hover {
-                background-color: #6f5f54;
-            }
-        """)
         self.play_btn.clicked.connect(self._toggle_play)
         layout.addWidget(self.play_btn)
 
@@ -114,7 +78,6 @@ class AudioPlayerWidget(QFrame):
 
         dur_text = f"{self.duration_secs // 60}:{self.duration_secs % 60:02d}" if self.duration_secs else "0:00"
         self.time_lbl = QLabel(f"0:00 / {dur_text}")
-        self.time_lbl.setStyleSheet("color: #a0a6b0; font-size: 8pt; min-width: 65px;")
         layout.addWidget(self.time_lbl)
 
         # Qt Multimedia player
@@ -126,6 +89,48 @@ class AudioPlayerWidget(QFrame):
         self.player.positionChanged.connect(self._on_position_changed)
         self.player.durationChanged.connect(self._on_duration_changed)
         self.player.playbackStateChanged.connect(self._on_playback_state_changed)
+
+        self.refresh_theme()
+
+    def refresh_theme(self):
+        from client.theme import current_theme
+        theme = current_theme()
+        self.setStyleSheet(f"""
+            QFrame {{
+                background-color: {theme.bg_card};
+                border: 1px solid {theme.border_subtle};
+                border-radius: 6px;
+            }}
+            QSlider::groove:horizontal {{
+                height: 4px;
+                background: {theme.border};
+                border-radius: 2px;
+            }}
+            QSlider::sub-page:horizontal {{
+                background: {theme.accent};
+                border-radius: 2px;
+            }}
+            QSlider::handle:horizontal {{
+                background: {theme.accent_text};
+                width: 10px;
+                margin-top: -3px;
+                margin-bottom: -3px;
+                border-radius: 5px;
+            }}
+        """)
+        self.play_btn.setIcon(get_icon(SVG_PLAY, theme.accent_text, theme.accent_text, 14))
+        self.play_btn.setIconSize(QSize(14, 14))
+        self.play_btn.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {theme.accent};
+                border-radius: 15px;
+                border: none;
+            }}
+            QPushButton:hover {{
+                background-color: {theme.accent_hover};
+            }}
+        """)
+        self.time_lbl.setStyleSheet(f"color: {theme.text_secondary}; font-size: 8pt; min-width: 65px;")
 
     def _toggle_play(self):
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
@@ -197,31 +202,35 @@ class ImageViewerDialog(QDialog):
         self.original_pixmap = pixmap
         self.zoom_factor = 1.0
 
-        self.setStyleSheet("""
-            QDialog {
-                background-color: #121518;
-            }
-            QScrollArea {
-                background-color: #0d0f12;
-                border: 1px solid #23272e;
-            }
-            QPushButton {
-                background-color: #1d2024;
-                color: #e0e2e8;
-                border: 1px solid #333842;
-                border-radius: 4px;
+        from client.theme import current_theme
+        theme = current_theme()
+
+        self.setStyleSheet(f"""
+            QDialog {{
+                background-color: {theme.bg_window};
+            }}
+            QScrollArea {{
+                background-color: {theme.bg_chat};
+                border: 1px solid {theme.border};
+            }}
+            QPushButton {{
+                background-color: {theme.bg_card};
+                color: {theme.text_primary};
+                border: 1px solid {theme.border};
+                border-radius: {theme.border_radius};
                 padding: 5px 12px;
                 font-size: 9pt;
                 font-weight: 500;
-            }
-            QPushButton:hover {
-                background-color: #2b3038;
-                border-color: #5c4e45;
-                color: #ffffff;
-            }
-            QPushButton:pressed {
-                background-color: #5c4e45;
-            }
+            }}
+            QPushButton:hover {{
+                background-color: {theme.bg_item_hover};
+                border-color: {theme.accent};
+                color: {theme.text_primary};
+            }}
+            QPushButton:pressed {{
+                background-color: {theme.accent};
+                color: {theme.accent_text};
+            }}
         """)
 
         layout = QVBoxLayout(self)
@@ -251,7 +260,8 @@ class ImageViewerDialog(QDialog):
         toolbar.addWidget(btn_copy)
 
         btn_save = QPushButton("Save As...")
-        btn_save.setStyleSheet("background-color: #5c4e45; color: #ffffff; font-weight: bold;")
+        btn_save.setObjectName("primaryButton")
+        btn_save.setStyleSheet(f"background-color: {theme.accent}; color: {theme.accent_text}; font-weight: bold;")
         btn_save.clicked.connect(self._save_image)
         toolbar.addWidget(btn_save)
 
@@ -267,7 +277,7 @@ class ImageViewerDialog(QDialog):
         self.scroll_area.setWidgetResizable(True)
 
         self.img_container = QWidget()
-        self.img_container.setStyleSheet("background-color: #0d0f12;")
+        self.img_container.setStyleSheet(f"background-color: {theme.bg_chat};")
         img_layout = QVBoxLayout(self.img_container)
         img_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         img_layout.setContentsMargins(0, 0, 0, 0)
@@ -348,6 +358,7 @@ class ImageViewerDialog(QDialog):
 class MessageBubble(QWidget):
     reply_clicked = pyqtSignal(dict)
     forward_clicked = pyqtSignal(dict)
+    delete_requested = pyqtSignal(dict, bool)  # (msg_data, everyone)
 
     def __init__(self, msg_data: dict, is_group: bool = False, animate: bool = False, parent=None):
         super().__init__(parent)
@@ -356,6 +367,7 @@ class MessageBubble(QWidget):
         self.from_me = msg_data.get("fromMe", False)
         self.media_data = None
         self._downloader = None
+        self.audio_player = None
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_context_menu)
         self._init_ui()
@@ -364,7 +376,8 @@ class MessageBubble(QWidget):
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self.reply_clicked.emit(self.msg_data)
+            if self.msg_data.get("type") != "revoked":
+                self.reply_clicked.emit(self.msg_data)
 
     def _start_animation(self):
         self._effect = QGraphicsOpacityEffect(self)
@@ -378,58 +391,119 @@ class MessageBubble(QWidget):
         self._anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
 
     def _show_context_menu(self, pos):
+        from client.theme import current_theme
+        theme = current_theme()
         menu = QMenu(self)
-        menu.setStyleSheet("""
-            QMenu {
-                background-color: #1a1e24;
-                border: 1px solid #333842;
-                border-radius: 6px;
+        menu.setStyleSheet(f"""
+            QMenu {{
+                background-color: {theme.menu_bg};
+                border: 1px solid {theme.border};
+                border-radius: {theme.border_radius};
                 padding: 4px;
-                color: #e0e2e8;
-            }
-            QMenu::item {
+                color: {theme.menu_text};
+            }}
+            QMenu::item {{
                 padding: 6px 16px;
-                border-radius: 4px;
-            }
-            QMenu::item:selected {
-                background-color: #5c4e45;
-                color: #ffffff;
-            }
-            QMenu::separator {
+                border-radius: {theme.border_radius};
+            }}
+            QMenu::item:selected {{
+                background-color: {theme.menu_hover_bg};
+                color: {theme.menu_hover_text};
+            }}
+            QMenu::separator {{
                 height: 1px;
-                background: #2d333b;
+                background: {theme.border_subtle};
                 margin: 4px 6px;
-            }
+            }}
         """)
         msg_type = self.msg_data.get("type", "chat")
-        
-        act_reply = menu.addAction("↩ Reply")
-        act_reply.triggered.connect(lambda: self.reply_clicked.emit(self.msg_data))
+        is_revoked = (msg_type == "revoked")
 
-        act_forward = menu.addAction("↪ Forward")
-        act_forward.triggered.connect(lambda: self.forward_clicked.emit(self.msg_data))
+        if not is_revoked:
+            act_reply = menu.addAction("↩ Reply")
+            act_reply.triggered.connect(lambda: self.reply_clicked.emit(self.msg_data))
 
-        menu.addSeparator()
+            act_forward = menu.addAction("↪ Forward")
+            act_forward.triggered.connect(lambda: self.forward_clicked.emit(self.msg_data))
 
-        body = self.msg_data.get("body")
-        selected_text = ""
-        if hasattr(self, "body_label") and self.body_label:
-            selected_text = self.body_label.selectedText().strip()
-
-        if selected_text:
-            act_copy_sel = menu.addAction("Copy Selected Text")
-            act_copy_sel.triggered.connect(lambda: QApplication.clipboard().setText(selected_text))
-
-        if body:
-            act_copy = menu.addAction("Copy Full Message")
-            act_copy.triggered.connect(lambda: QApplication.clipboard().setText(body))
-
-        if msg_type == "sticker":
             menu.addSeparator()
-            act_star = menu.addAction("⭐ Add to Starred Stickers")
-            act_star.triggered.connect(self._star_this_sticker)
+
+            body = self.msg_data.get("body")
+            selected_text = ""
+            if hasattr(self, "body_label") and self.body_label:
+                selected_text = self.body_label.selectedText().strip()
+
+            if selected_text:
+                act_copy_sel = menu.addAction("Copy Selected Text")
+                act_copy_sel.triggered.connect(lambda: QApplication.clipboard().setText(selected_text))
+
+            if body:
+                act_copy = menu.addAction("Copy Full Message")
+                act_copy.triggered.connect(lambda: QApplication.clipboard().setText(body))
+
+            if msg_type == "sticker":
+                menu.addSeparator()
+                act_star = menu.addAction("⭐ Add to Starred Stickers")
+                act_star.triggered.connect(self._star_this_sticker)
+
+            menu.addSeparator()
+
+            delete_menu = menu.addMenu("🗑 Delete message")
+            if self.from_me or self.is_group:
+                act_del_everyone = delete_menu.addAction("Delete for everyone")
+                act_del_everyone.triggered.connect(lambda: self._prompt_delete(everyone=True))
+
+            act_del_me = delete_menu.addAction("Delete for me")
+            act_del_me.triggered.connect(lambda: self._prompt_delete(everyone=False))
+        else:
+            act_del_me = menu.addAction("🗑 Delete for me")
+            act_del_me.triggered.connect(lambda: self._prompt_delete(everyone=False))
 
         menu.exec(self.mapToGlobal(pos))
+
+    def _prompt_delete(self, everyone: bool):
+        msg_id = self.msg_data.get("id")
+        if not msg_id:
+            return
+
+        if everyone:
+            title = "Delete for Everyone"
+            text = "Are you sure you want to permanently delete this message for everyone in the chat?"
+            btn_text = "Delete for Everyone"
+        else:
+            title = "Delete for Me"
+            text = "Delete this message for yourself? It will be removed from your chat on this device."
+            btn_text = "Delete for Me"
+
+        msg_box = QMessageBox(self.window())
+        msg_box.setWindowTitle(title)
+        msg_box.setText(text)
+        msg_box.setIcon(QMessageBox.Icon.Question)
+        del_btn = msg_box.addButton(btn_text, QMessageBox.ButtonRole.AcceptRole)
+        del_btn.setStyleSheet("background-color: #a83232; color: #ffffff; padding: 4px 12px; font-weight: bold; border-radius: 4px;")
+        cancel_btn = msg_box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        cancel_btn.setStyleSheet("padding: 4px 12px; border-radius: 4px;")
+        msg_box.setDefaultButton(del_btn)
+        msg_box.exec()
+
+        if msg_box.clickedButton() == del_btn:
+            self.delete_requested.emit(self.msg_data, everyone)
+
+    def mark_as_revoked(self, by_me: bool = False):
+        self.msg_data["type"] = "revoked"
+        revoked_text = "🚫 You deleted this message" if (by_me or self.from_me) else "🚫 This message was deleted"
+        self.msg_data["body"] = revoked_text
+
+        if hasattr(self, "image_label") and self.image_label:
+            self.image_label.hide()
+        if hasattr(self, "audio_player") and self.audio_player:
+            self.audio_player.hide()
+
+        if hasattr(self, "body_label") and self.body_label:
+            from client.theme import current_theme
+            self.body_label.setText(revoked_text)
+            self.body_label.setStyleSheet(f"color: {current_theme().text_muted}; font-style: italic; font-size: 9.5pt;")
+            self.body_label.show()
 
     def _star_this_sticker(self):
         from client.widgets.sticker_picker import save_starred_sticker
@@ -449,6 +523,76 @@ class MessageBubble(QWidget):
             run_in_background(lambda: api.star_sticker(msg_id))
         QMessageBox.information(self, "Starred", "Sticker added to your Starred Stickers!")
 
+    def _apply_bubble_style(self):
+        from client.theme import current_theme
+        theme = current_theme()
+
+        msg_type = self.msg_data.get("type", "chat")
+        if msg_type == "sticker" and self.media_data:
+            self.bubble_frame.setStyleSheet("background: transparent; border: none;")
+        else:
+            bg = theme.bubble_outbound_bg if self.from_me else theme.bubble_inbound_bg
+            border = theme.bubble_outbound_border if self.from_me else theme.bubble_inbound_border
+            if theme.is_cyberpunk:
+                # Neon rail on the side the message came from, hard corners elsewhere.
+                rail = theme.glow_color if self.from_me else theme.alt_accent
+                side = "border-right" if self.from_me else "border-left"
+                self.bubble_frame.setStyleSheet(f"""
+                    QFrame#messageBubble {{
+                        background-color: {bg};
+                        border: 1px solid {border};
+                        {side}: 3px solid {rail};
+                        border-radius: {theme.bubble_corner};
+                    }}
+                """)
+            else:
+                self.bubble_frame.setStyleSheet(f"""
+                    QFrame#messageBubble {{
+                        background-color: {bg};
+                        border: 1px solid {border};
+                        border-radius: {theme.bubble_corner};
+                    }}
+                """)
+
+        text_col = theme.bubble_outbound_text if self.from_me else theme.bubble_inbound_text
+        if hasattr(self, "body_label") and self.body_label:
+            is_revoked = (msg_type == "revoked")
+            if is_revoked or msg_type in ("call_log", "gp2"):
+                self.body_label.setStyleSheet(f"color: {theme.text_muted}; font-style: italic; font-size: 9.5pt;")
+            else:
+                self.body_label.setStyleSheet(f"color: {text_col}; font-size: 10pt;")
+
+        if hasattr(self, "ts_label") and self.ts_label:
+            self.ts_label.setStyleSheet(f"color: {theme.text_muted}; font-size: 8pt;")
+
+        if hasattr(self, "ack_label") and self.ack_label:
+            ack = self.msg_data.get("ack", 0)
+            ack_col = theme.alt_accent if ack >= 3 else theme.text_muted
+            self.ack_label.setStyleSheet(f"color: {ack_col}; font-size: 9pt;")
+
+        if hasattr(self, "quote_box") and self.quote_box:
+            self.quote_box.setStyleSheet(f"""
+                QFrame {{
+                    background-color: {theme.quote_bg};
+                    border-left: 3px solid {theme.quote_bar};
+                    border-radius: {theme.bubble_corner};
+                    padding: 3px 6px;
+                }}
+            """)
+            if hasattr(self, "quote_sender_lbl") and self.quote_sender_lbl:
+                self.quote_sender_lbl.setStyleSheet(f"color: {theme.quote_title}; font-weight: bold; font-size: 8.5pt;")
+            if hasattr(self, "quote_body_lbl") and self.quote_body_lbl:
+                self.quote_body_lbl.setStyleSheet(f"color: {theme.quote_text}; font-size: 8.5pt;")
+
+        if hasattr(self, "sender_lbl") and self.sender_lbl:
+            self.sender_lbl.setStyleSheet(f"color: {theme.accent}; font-weight: bold; font-size: 9pt;")
+
+        if hasattr(self, "audio_player") and self.audio_player:
+            self.audio_player.refresh_theme()
+
+    def refresh_theme(self):
+        self._apply_bubble_style()
+
     def _init_ui(self):
         # Outer horizontal layout to align left (incoming) or right (outgoing)
         outer_layout = QHBoxLayout(self)
@@ -463,23 +607,6 @@ class MessageBubble(QWidget):
         self.bubble_frame.customContextMenuRequested.connect(lambda pos: self._show_context_menu(self.bubble_frame.mapTo(self, pos)))
         self.bubble_frame.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
 
-        if self.from_me:
-            self.bubble_frame.setStyleSheet("""
-                QFrame#messageBubble {
-                    background-color: #27211e;
-                    border: 1px solid #5c4e45;
-                    border-radius: 6px;
-                }
-            """)
-        else:
-            self.bubble_frame.setStyleSheet("""
-                QFrame#messageBubble {
-                    background-color: #1d2024;
-                    border: 1px solid #2d333b;
-                    border-radius: 6px;
-                }
-            """)
-
         self.bubble_layout = QVBoxLayout(self.bubble_frame)
         self.bubble_layout.setContentsMargins(8, 6, 8, 5)
         self.bubble_layout.setSpacing(4)
@@ -487,59 +614,52 @@ class MessageBubble(QWidget):
         # Group Sender Name (if incoming in a group)
         if self.is_group and not self.from_me:
             sender_name = sender_label(self.msg_data, fallback="Unknown member")
-            sender_lbl = QLabel(sender_name)
-            sender_lbl.setStyleSheet("color: #42a5f5; font-weight: bold; font-size: 9pt;")
-            self.bubble_layout.addWidget(sender_lbl)
+            self.sender_lbl = QLabel(sender_name)
+            self.bubble_layout.addWidget(self.sender_lbl)
 
         # Quoted / Reply Preview
         quoted = self.msg_data.get("quotedMsg") or self.msg_data.get("_quotedMsg")
         if quoted and isinstance(quoted, dict):
-            quote_box = QFrame()
-            quote_box.setStyleSheet("""
-                QFrame {
-                    background-color: rgba(0, 0, 0, 0.35);
-                    border-left: 3px solid #5c4e45;
-                    border-radius: 4px;
-                    padding: 3px 6px;
-                }
-            """)
-            quote_layout = QVBoxLayout(quote_box)
+            self.quote_box = QFrame()
+            quote_layout = QVBoxLayout(self.quote_box)
             quote_layout.setContentsMargins(6, 4, 6, 4)
             quote_layout.setSpacing(2)
 
             quote_user = "You" if quoted.get("fromMe") else person_label(
                 quoted.get("authorName"), quoted.get("from"),
                 quoted.get("authorPhone"), fallback="Contact")
-            quote_sender_lbl = QLabel(quote_user)
-            quote_sender_lbl.setStyleSheet("color: #d4a373; font-weight: bold; font-size: 8.5pt;")
-            quote_layout.addWidget(quote_sender_lbl)
+            self.quote_sender_lbl = QLabel(quote_user)
+            quote_layout.addWidget(self.quote_sender_lbl)
 
             q_body = quoted.get("body") or quoted.get("caption") or ("[Media]" if quoted.get("hasMedia") else "")
             if not q_body:
                 q_body = "[Message]"
             if len(q_body) > 70:
                 q_body = q_body[:70] + "..."
-            quote_body_lbl = QLabel(q_body)
-            quote_body_lbl.setStyleSheet("color: #b0b5be; font-size: 8.5pt;")
-            quote_layout.addWidget(quote_body_lbl)
+            self.quote_body_lbl = QLabel(q_body)
+            quote_layout.addWidget(self.quote_body_lbl)
 
-            self.bubble_layout.addWidget(quote_box)
+            self.bubble_layout.addWidget(self.quote_box)
+
+        msg_type = self.msg_data.get("type", "chat")
+        is_revoked = (msg_type == "revoked")
 
         # Media Section
-        if self.msg_data.get("hasMedia"):
+        if not is_revoked and self.msg_data.get("hasMedia"):
             self._setup_media_view(self.bubble_layout)
 
         # Message Text
         body = self.msg_data.get("body", "")
-        msg_type = self.msg_data.get("type", "chat")
         
-        if not body and not self.msg_data.get("hasMedia"):
+        if is_revoked:
+            body = "🚫 You deleted this message" if self.from_me else "🚫 This message was deleted"
+        elif not body and not self.msg_data.get("hasMedia"):
             if msg_type == "call_log":
                 body = "[Voice / Video Call]"
             elif msg_type == "gp2":
                 body = "[Group Notification]"
 
-        if body and (msg_type != "image" or not self.msg_data.get("hasMedia") or body):
+        if body and (msg_type != "image" or not self.msg_data.get("hasMedia") or body or is_revoked):
             self.body_label = QLabel(body)
             self.body_label.setWordWrap(True)
             self.body_label.setTextInteractionFlags(
@@ -549,10 +669,6 @@ class MessageBubble(QWidget):
             self.body_label.setOpenExternalLinks(True)
             self.body_label.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             self.body_label.customContextMenuRequested.connect(lambda pos: self._show_context_menu(self.body_label.mapTo(self, pos)))
-            if msg_type in ("call_log", "gp2"):
-                self.body_label.setStyleSheet("color: #8c929a; font-style: italic; font-size: 9pt;")
-            else:
-                self.body_label.setStyleSheet("color: #e0e2e8; font-size: 10pt;")
             self.bubble_layout.addWidget(self.body_label)
 
         # Bottom info row: Timestamp + Status ticks
@@ -563,20 +679,14 @@ class MessageBubble(QWidget):
 
         ts_text = self._format_timestamp(self.msg_data.get("timestamp"))
         self.ts_label = QLabel(ts_text)
-        self.ts_label.setStyleSheet("color: #8c929a; font-size: 8pt;")
         info_layout.addWidget(self.ts_label)
 
         if self.from_me:
             self.ack_label = QLabel(self._format_ack(self.msg_data.get("ack", 0)))
-            ack_style = "font-size: 9pt; "
-            if self.msg_data.get("ack", 0) >= 3:
-                ack_style += "color: #42a5f5;" # Blue ticks for read
-            else:
-                ack_style += "color: #8c929a;"
-            self.ack_label.setStyleSheet(ack_style)
             info_layout.addWidget(self.ack_label)
 
         self.bubble_layout.addLayout(info_layout)
+        self._apply_bubble_style()
 
         # Position alignment
         if self.from_me:
@@ -590,12 +700,10 @@ class MessageBubble(QWidget):
         self.msg_data["ack"] = ack
         if hasattr(self, "ack_label"):
             self.ack_label.setText(self._format_ack(ack))
-            ack_style = "font-size: 9pt; "
-            if ack >= 3:
-                ack_style += "color: #42a5f5;"
-            else:
-                ack_style += "color: #8c929a;"
-            self.ack_label.setStyleSheet(ack_style)
+            from client.theme import current_theme
+            theme = current_theme()
+            ack_col = "#3584e4" if ack >= 3 else theme.text_muted
+            self.ack_label.setStyleSheet(f"color: {ack_col}; font-size: 9pt;")
 
     def update_message(self, new_data: dict):
         self.msg_data.update(new_data)
@@ -611,23 +719,25 @@ class MessageBubble(QWidget):
                 self._load_media(real_id)
 
     def _setup_media_view(self, layout: QVBoxLayout):
+        from client.theme import current_theme
+        theme = current_theme()
         msg_type = self.msg_data.get("type", "")
         msg_id = self.msg_data.get("id")
 
         if msg_type in ("image", "sticker"):
             self.image_label = QLabel("Loading image...")
             self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.image_label.setStyleSheet("""
-                QLabel {
-                    background-color: #14171a;
-                    border: 1px dashed #333842;
-                    border-radius: 4px;
+            self.image_label.setStyleSheet(f"""
+                QLabel {{
+                    background-color: {theme.bg_card};
+                    border: 1px dashed {theme.border};
+                    border-radius: {theme.border_radius};
                     padding: 8px;
-                    color: #8c929a;
+                    color: {theme.text_muted};
                     min-width: 140px;
                     min-height: 100px;
                     max-width: 280px;
-                }
+                }}
             """)
             layout.addWidget(self.image_label)
 
@@ -637,7 +747,7 @@ class MessageBubble(QWidget):
                 if not pix.isNull():
                     scaled = pix.scaled(280, 220, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
                     self.image_label.setPixmap(scaled)
-                    self.image_label.setStyleSheet("border: 1px solid #000000; border-radius: 4px;")
+                    self.image_label.setStyleSheet(f"border: 1px solid {theme.border}; border-radius: {theme.border_radius};")
                     self.image_label.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
                     self.image_label.mousePressEvent = lambda e: self._show_full_image(pix)
             elif msg_id and not str(msg_id).startswith("sent_") and not str(msg_id).startswith("temp_"):
@@ -645,20 +755,21 @@ class MessageBubble(QWidget):
 
         elif msg_type in ("audio", "ptt"):
             dur = self.msg_data.get("duration") or 0
-            audio_player = AudioPlayerWidget(msg_id, duration=dur, parent=self)
-            layout.addWidget(audio_player)
+            self.audio_player = AudioPlayerWidget(msg_id, duration=dur, parent=self)
+            layout.addWidget(self.audio_player)
 
         else: # Generic document / video / file
             doc_box = QFrame()
-            doc_box.setStyleSheet("background-color: #14171a; border-radius: 4px; padding: 4px;")
+            doc_box.setStyleSheet(f"background-color: {theme.bg_card}; border: 1px solid {theme.border_subtle}; border-radius: 4px; padding: 4px;")
             d_layout = QHBoxLayout(doc_box)
             d_layout.setContentsMargins(6, 4, 6, 4)
             d_label = QLabel(f"{msg_type.capitalize()} Attachment")
-            d_label.setStyleSheet("color: #e0e2e8; font-size: 9pt;")
+            d_label.setStyleSheet(f"color: {theme.text_primary}; font-size: 9pt;")
             d_layout.addWidget(d_label)
 
             download_btn = QPushButton("Download")
-            download_btn.setStyleSheet("background-color: #5c4e45; color: #ffffff; padding: 3px 8px;")
+            download_btn.setObjectName("primaryButton")
+            download_btn.setStyleSheet(f"background-color: {theme.accent}; color: {theme.accent_text}; padding: 3px 8px;")
             download_btn.clicked.connect(lambda: self._download_and_save(msg_id))
             d_layout.addWidget(download_btn)
             layout.addWidget(doc_box)

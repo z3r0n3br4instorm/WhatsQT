@@ -7,6 +7,7 @@ from PyQt6.QtGui import QPainter, QBrush, QColor, QFont, QPen, QPixmap, QPainter
 
 from client.utils import safe_extract_user, display_name, is_chat_muted, format_mute_expiration
 from client.icons import render_svg_pixmap, SVG_BELL_OFF
+from client.theme import apply_caps_font
 
 # Avatar loading is shared and bounded. Every chat row used to start its own
 # download thread on every re-render, and failures were never remembered, so a
@@ -192,44 +193,100 @@ class AvatarWidget(QWidget):
         return self.name[:2].upper()
 
     def _get_bg_color(self) -> QColor:
-        palette = [
-            QColor("#5c4e45"), # Natura brown
-            QColor("#2d5a7b"), # Slate blue
-            QColor("#2e6930"), # Forest green
-            QColor("#7b4b28"), # Rust
-            QColor("#5c3566"), # Purple
-            QColor("#3465a4"), # Blue
-            QColor("#888a85"), # Gray
-            QColor("#c4a000"), # Gold
-        ]
+        from client.theme import current_theme, blend_colors, hex_to_qcolor
+        theme = current_theme()
+
+        if theme.is_cyberpunk:
+            # Earthy avatar colours fight the neon skins, so the plates are tinted
+            # from the theme's own two accents instead.
+            base = hex_to_qcolor(theme.bg_window)
+            neons = [theme.accent, theme.alt_accent, theme.glow_color]
+            palette = [
+                blend_colors(base, hex_to_qcolor(neon), ratio)
+                for ratio in (0.55, 0.38, 0.7)
+                for neon in neons
+            ]
+        else:
+            palette = [
+                QColor("#5c4e45"), # Natura brown
+                QColor("#2d5a7b"), # Slate blue
+                QColor("#2e6930"), # Forest green
+                QColor("#7b4b28"), # Rust
+                QColor("#5c3566"), # Purple
+                QColor("#3465a4"), # Blue
+                QColor("#888a85"), # Gray
+                QColor("#c4a000"), # Gold
+            ]
         seed = self.colour_seed or self.name
         val = sum(ord(c) for c in seed) if seed else 0
         return palette[val % len(palette)]
 
+    def _shape_path(self, rect) -> QPainterPath:
+        """Circle on regular themes, cut-corner hexagon on the cyberpunk skins."""
+        from client.theme import current_theme
+        path = QPainterPath()
+        rf = rect.toRectF()
+        if current_theme().avatar_shape != "hex":
+            path.addEllipse(rf)
+            return path
+
+        # Flat-top hexagon: reads as a HUD plate rather than a photo bubble.
+        w, h = rf.width(), rf.height()
+        x, y = rf.x(), rf.y()
+        cut = w * 0.26
+        path.moveTo(x + cut, y)
+        path.lineTo(x + w - cut, y)
+        path.lineTo(x + w, y + h / 2)
+        path.lineTo(x + w - cut, y + h)
+        path.lineTo(x + cut, y + h)
+        path.lineTo(x, y + h / 2)
+        path.closeSubpath()
+        return path
+
     def paintEvent(self, event):
+        from client.theme import current_theme
+        theme = current_theme()
+
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
-        rect = self.rect().adjusted(1, 1, -1, -1)
+        rect = self.rect().adjusted(2, 2, -2, -2) if theme.is_cyberpunk else self.rect().adjusted(1, 1, -1, -1)
+        path = self._shape_path(rect)
+
         if self.pixmap and not self.pixmap.isNull():
-            path = QPainterPath()
-            path.addEllipse(rect.toRectF())
+            painter.save()
             painter.setClipPath(path)
             scaled = self.pixmap.scaled(rect.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
             x_off = (scaled.width() - rect.width()) // 2
             y_off = (scaled.height() - rect.height()) // 2
             painter.drawPixmap(rect.x() - x_off, rect.y() - y_off, scaled)
+            painter.restore()
         else:
             bg_color = self._get_bg_color()
             painter.setBrush(QBrush(bg_color))
             painter.setPen(QPen(QColor("#000000"), 1))
-            painter.drawEllipse(rect)
+            painter.drawPath(path)
 
             painter.setPen(QColor("#ffffff"))
-            font = QFont("Fira Sans", 10, QFont.Weight.Bold)
+            font = QFont(theme.font_family.split(",")[0].strip("' "), 10, QFont.Weight.Bold)
             painter.setFont(font)
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._get_initials())
+
+        if theme.is_cyberpunk:
+            self._paint_neon_ring(painter, path, theme)
+
+    def _paint_neon_ring(self, painter, path, theme):
+        """Fake a glow by stroking the outline a few times with fading alpha."""
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        glow = QColor(theme.glow_color)
+        for width, alpha in ((5, 40), (3, 90)):
+            halo = QColor(glow)
+            halo.setAlpha(alpha)
+            painter.setPen(QPen(halo, width))
+            painter.drawPath(path)
+        painter.setPen(QPen(glow, 1.4))
+        painter.drawPath(path)
 
 
 class ChatItemWidget(QWidget):
@@ -239,6 +296,9 @@ class ChatItemWidget(QWidget):
         self._init_ui()
 
     def _init_ui(self):
+        from client.theme import current_theme
+        theme = current_theme()
+
         self.layout = QHBoxLayout(self)
         self.layout.setContentsMargins(8, 6, 8, 6)
         self.layout.setSpacing(10)
@@ -263,7 +323,9 @@ class ChatItemWidget(QWidget):
         top_row.setSpacing(6)
 
         self.name_label = QLabel(name)
-        self.name_label.setStyleSheet("font-weight: bold; color: #e0e2e8; font-size: 10pt;")
+        self.name_label.setObjectName("chatItemName")
+        self.name_label.setStyleSheet(f"font-weight: bold; color: {theme.text_primary}; font-size: 10pt;")
+        apply_caps_font(self.name_label, point_size=10, spacing=1.0)
         self.name_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         top_row.addWidget(self.name_label, 1)
 
@@ -274,7 +336,8 @@ class ChatItemWidget(QWidget):
                 ts = last_msg.get("timestamp")
 
         self.time_label = QLabel(self._format_timestamp(ts))
-        self.time_label.setStyleSheet("color: #8c929a; font-size: 8pt; white-space: nowrap;")
+        self.time_label.setObjectName("chatItemTime")
+        self.time_label.setStyleSheet(f"color: {theme.text_muted}; font-size: 8pt; white-space: nowrap;")
         self.time_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         top_row.addWidget(self.time_label, 0)
         text_layout.addLayout(top_row)
@@ -285,14 +348,15 @@ class ChatItemWidget(QWidget):
 
         last_msg_text = self._format_last_msg(last_msg)
         self.msg_label = QLabel(last_msg_text)
-        self.msg_label.setStyleSheet("color: #919191; font-size: 9pt;")
+        self.msg_label.setObjectName("chatItemMsg")
+        self.msg_label.setStyleSheet(f"color: {theme.text_secondary}; font-size: 9pt;")
         self.msg_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         bot_row.addWidget(self.msg_label, 1)
 
         # Mute indicator icon
         self.mute_icon_lbl = QLabel()
         self.mute_icon_lbl.setFixedSize(14, 14)
-        self.mute_icon_lbl.setPixmap(render_svg_pixmap(SVG_BELL_OFF, "#8c929a", 14))
+        self.mute_icon_lbl.setPixmap(render_svg_pixmap(SVG_BELL_OFF, theme.text_muted, 14))
         self.mute_icon_lbl.setScaledContents(True)
         muted = is_chat_muted(self.chat_data)
         self.mute_icon_lbl.setVisible(muted)
@@ -302,6 +366,7 @@ class ChatItemWidget(QWidget):
 
         unread = self.chat_data.get("unreadCount", 0)
         self.unread_label = QLabel(str(unread) if unread > 0 else "")
+        self.unread_label.setObjectName("chatItemBadge")
         self._update_unread_badge_style(unread, muted)
         self.unread_label.setVisible(unread > 0)
         bot_row.addWidget(self.unread_label, 0)
@@ -311,11 +376,30 @@ class ChatItemWidget(QWidget):
         self._load_avatar()
 
     def _update_unread_badge_style(self, unread: int, muted: bool):
-        bg_color = "#50555e" if muted else "#5c4e45"
+        from client.theme import current_theme
+        theme = current_theme()
+        bg_color = theme.badge_muted_bg if muted else theme.badge_bg
+        text_color = theme.badge_muted_text if muted else theme.badge_text
+        outline = f"border: 1px solid {theme.glow_color};" if theme.is_cyberpunk else ""
         self.unread_label.setStyleSheet(
-            f"background-color: {bg_color}; color: #ffffff; font-weight: bold; "
-            "font-size: 8pt; border-radius: 9px; padding: 1px 6px; min-width: 14px; text-align: center;"
+            f"background-color: {bg_color}; color: {text_color}; font-weight: bold; {outline}"
+            f"font-size: 8pt; border-radius: {theme.badge_radius}; padding: 1px 6px; "
+            "min-width: 14px; text-align: center;"
         )
+
+    def refresh_theme(self):
+        from client.theme import current_theme
+        theme = current_theme()
+        self.name_label.setStyleSheet(f"font-weight: bold; color: {theme.text_primary}; font-size: 10pt;")
+        apply_caps_font(self.name_label, point_size=10, spacing=1.0)
+        self.time_label.setStyleSheet(f"color: {theme.text_muted}; font-size: 8pt; white-space: nowrap;")
+        self.msg_label.setStyleSheet(f"color: {theme.text_secondary}; font-size: 9pt;")
+        self.mute_icon_lbl.setPixmap(render_svg_pixmap(SVG_BELL_OFF, theme.text_muted, 14))
+        self.avatar.update()
+        unread = self.chat_data.get("unreadCount", 0)
+        muted = is_chat_muted(self.chat_data)
+        self._update_unread_badge_style(unread, muted)
+        self.avatar.update()
 
     def _load_avatar(self):
         # The avatar widget owns loading; it shares the bounded fetcher and its

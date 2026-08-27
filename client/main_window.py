@@ -11,10 +11,10 @@ from PyQt6.QtWidgets import (
     QSystemTrayIcon, QApplication, QFrame
 )
 from PyQt6.QtCore import Qt, QSize, QThread, pyqtSignal
-from PyQt6.QtGui import QAction, QIcon, QFont, QColor
+from PyQt6.QtGui import QAction, QActionGroup, QIcon, QFont, QColor
 
 from client.config import config
-from client.theme import apply_theme
+from client.theme import apply_theme, current_theme, apply_caps_font, THEME_GROUPS
 from client.api import api
 from client.widgets.chat_item import ChatItemWidget
 from client.widgets.chat_view import ChatView
@@ -52,6 +52,7 @@ class WhatsQTMainWindow(QMainWindow):
         self._init_menu()
         self._init_tray()
         self._connect_signals()
+        self._refresh_chrome_font()
 
         # Restore saved window geometry if available
         saved_geom = config.get_window_geometry()
@@ -63,22 +64,22 @@ class WhatsQTMainWindow(QMainWindow):
             self._start_connection()
 
     def _init_ui(self):
-        central_widget = QWidget(self)
-        central_widget.setObjectName("centralWidget")
-        self.setCentralWidget(central_widget)
-
-        main_layout = QHBoxLayout(central_widget)
+        theme = current_theme()
+        main_layout = QHBoxLayout()
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
 
-        # Main horizontal splitter
+        central_widget = QWidget()
+        central_widget.setLayout(main_layout)
+        self.setCentralWidget(central_widget)
+
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.setHandleWidth(1)
 
         # LEFT PANE: Sidebar
         self.sidebar_widget = QWidget()
-        self.sidebar_widget.setStyleSheet("background-color: #1d2024; border-right: 1px solid #000000;")
+        self.sidebar_widget.setObjectName("sidebarWidget")
         sidebar_layout = QVBoxLayout(self.sidebar_widget)
         sidebar_layout.setContentsMargins(8, 8, 8, 8)
         sidebar_layout.setSpacing(8)
@@ -113,43 +114,16 @@ class WhatsQTMainWindow(QMainWindow):
         # Sidebar Loading Bar
         from PyQt6.QtWidgets import QProgressBar
         self.sidebar_loading_bar = QProgressBar()
+        self.sidebar_loading_bar.setObjectName("sidebarLoadingBar")
         self.sidebar_loading_bar.setFixedHeight(2)
         self.sidebar_loading_bar.setTextVisible(False)
         self.sidebar_loading_bar.setRange(0, 0)
         self.sidebar_loading_bar.setVisible(True)
-        self.sidebar_loading_bar.setStyleSheet("""
-            QProgressBar {
-                background-color: #16191d;
-                border: none;
-                height: 2px;
-            }
-            QProgressBar::chunk {
-                background-color: #5c4e45;
-            }
-        """)
         sidebar_layout.addWidget(self.sidebar_loading_bar)
 
         # Chat List Widget
         self.chat_list = QListWidget()
-        self.chat_list.setStyleSheet("""
-            QListWidget {
-                background-color: #1d2024;
-                border: 1px solid #333842;
-                border-radius: 4px;
-                outline: none;
-            }
-            QListWidget::item {
-                border-bottom: 1px solid #25292e;
-                padding: 0px;
-            }
-            QListWidget::item:hover {
-                background-color: #282c32;
-            }
-            QListWidget::item:selected {
-                background-color: #363d47;
-                border-left: 3px solid #5c4e45;
-            }
-        """)
+        self.chat_list.setObjectName("chatList")
         self.chat_list.itemClicked.connect(self._on_chat_selected)
         self.chat_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.chat_list.customContextMenuRequested.connect(self._show_chat_context_menu)
@@ -161,40 +135,31 @@ class WhatsQTMainWindow(QMainWindow):
         self.stacked_widget = QStackedWidget()
 
         # Page 0: Welcome / Empty State
-        welcome_page = QWidget()
-        welcome_page.setStyleSheet("background-color: #101418;")
-        w_layout = QVBoxLayout(welcome_page)
+        self.welcome_page = QWidget()
+        self.welcome_page.setObjectName("welcomePage")
+        w_layout = QVBoxLayout(self.welcome_page)
         w_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         w_layout.setSpacing(10)
 
-        welcome_title = QLabel("WhatsQT")
-        welcome_title.setStyleSheet("font-size: 22pt; font-weight: bold; color: #5c4e45;")
-        w_layout.addWidget(welcome_title, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.welcome_title = QLabel("WhatsQT")
+        self.welcome_title.setStyleSheet(f"font-size: 22pt; font-weight: bold; color: {theme.accent};")
+        apply_caps_font(self.welcome_title, point_size=22, spacing=3.0)
+        w_layout.addWidget(self.welcome_title, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        welcome_sub = QLabel("Native Lightweight Qt Client for WhatsApp")
-        welcome_sub.setStyleSheet("color: #8c929a; font-size: 11pt;")
-        w_layout.addWidget(welcome_sub, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.welcome_sub = QLabel("Native Lightweight Qt Client for WhatsApp")
+        self.welcome_sub.setStyleSheet(f"color: {theme.text_secondary}; font-size: 11pt;")
+        w_layout.addWidget(self.welcome_sub, alignment=Qt.AlignmentFlag.AlignCenter)
 
         self.welcome_status = QLabel("Connecting and synchronizing WhatsApp...")
-        self.welcome_status.setStyleSheet("color: #a0a6b0; font-size: 9.5pt;")
+        self.welcome_status.setStyleSheet(f"color: {theme.text_muted}; font-size: 9.5pt;")
         w_layout.addWidget(self.welcome_status, alignment=Qt.AlignmentFlag.AlignCenter)
 
         self.init_progress_bar = QProgressBar()
+        self.init_progress_bar.setObjectName("welcomeProgressBar")
         self.init_progress_bar.setFixedWidth(260)
         self.init_progress_bar.setFixedHeight(4)
         self.init_progress_bar.setTextVisible(False)
         self.init_progress_bar.setRange(0, 0)
-        self.init_progress_bar.setStyleSheet("""
-            QProgressBar {
-                background-color: #1d2024;
-                border: 1px solid #333842;
-                border-radius: 2px;
-            }
-            QProgressBar::chunk {
-                background-color: #5c4e45;
-                border-radius: 2px;
-            }
-        """)
         w_layout.addWidget(self.init_progress_bar, alignment=Qt.AlignmentFlag.AlignCenter)
 
         w_btn_row = QHBoxLayout()
@@ -205,7 +170,7 @@ class WhatsQTMainWindow(QMainWindow):
         w_btn_row.addWidget(btn_conn)
         w_layout.addLayout(w_btn_row)
 
-        self.stacked_widget.addWidget(welcome_page)
+        self.stacked_widget.addWidget(self.welcome_page)
 
         # Page 1: QR Code View
         self.qr_view = QRView()
@@ -330,18 +295,24 @@ class WhatsQTMainWindow(QMainWindow):
 
         # View Menu
         view_menu = menubar.addMenu("&View")
+        theme_menu = view_menu.addMenu("&Theme")
+        self.theme_action_group = QActionGroup(self)
+        self.theme_action_group.setExclusive(True)
+        self.theme_actions = {}
 
-        act_theme_dark = QAction("Natura Dark Theme", self)
-        act_theme_dark.triggered.connect(lambda: self._set_theme("natura_dark"))
-        view_menu.addAction(act_theme_dark)
-
-        act_theme_light = QAction("Natura Light Theme", self)
-        act_theme_light.triggered.connect(lambda: self._set_theme("natura_light"))
-        view_menu.addAction(act_theme_light)
-
-        act_theme_sys = QAction("System Classic Theme", self)
-        act_theme_sys.triggered.connect(lambda: self._set_theme("system"))
-        view_menu.addAction(act_theme_sys)
+        curr_theme = config.theme
+        # One submenu per family, otherwise the list is far too long to scan.
+        for group_name, entries in THEME_GROUPS:
+            target = theme_menu if len(THEME_GROUPS) == 1 else theme_menu.addMenu(group_name)
+            for theme_id, theme_name in entries:
+                act = QAction(theme_name, self)
+                act.setCheckable(True)
+                if theme_id == curr_theme:
+                    act.setChecked(True)
+                act.triggered.connect(lambda checked, tid=theme_id: self._set_theme(tid))
+                self.theme_action_group.addAction(act)
+                target.addAction(act)
+                self.theme_actions[theme_id] = act
 
         # Help Menu
         help_menu = menubar.addMenu("&Help")
@@ -351,8 +322,9 @@ class WhatsQTMainWindow(QMainWindow):
 
     def _init_tray(self):
         from client.icons import get_icon, SVG_SEND
+        theme = current_theme()
         self.tray_icon = QSystemTrayIcon(self)
-        self.tray_icon.setIcon(get_icon(SVG_SEND, "#5c4e45", "#5c4e45", 24))
+        self.tray_icon.setIcon(get_icon(SVG_SEND, theme.accent, theme.accent, 24))
         self.tray_icon.setToolTip("WhatsQT")
         self.tray_icon.activated.connect(self._on_tray_activated)
         self.tray_icon.show()
@@ -373,6 +345,8 @@ class WhatsQTMainWindow(QMainWindow):
         api.ready.connect(self._on_ready)
         api.message_received.connect(self._on_message_received)
         api.message_ack.connect(self._on_message_ack)
+        api.message_deleted.connect(self._on_message_deleted)
+        api.message_revoked.connect(self._on_message_revoked)
         api.chat_mute_changed.connect(self._on_chat_mute_changed)
         config.config_changed.connect(self._on_config_changed)
 
@@ -473,6 +447,43 @@ class WhatsQTMainWindow(QMainWindow):
     def _set_theme(self, theme_name: str):
         config.theme = theme_name
         apply_theme(QApplication.instance(), theme_name)
+        if hasattr(self, "theme_actions") and theme_name in self.theme_actions:
+            self.theme_actions[theme_name].setChecked(True)
+
+        theme = current_theme()
+
+        # Update tray icon
+        if hasattr(self, "tray_icon") and self.tray_icon:
+            from client.icons import get_icon, SVG_SEND
+            self.tray_icon.setIcon(get_icon(SVG_SEND, theme.accent, theme.accent, 24))
+
+        # Refresh all chat items in list
+        for _, widget, _ in self.chat_items_map.values():
+            if hasattr(widget, "refresh_theme"):
+                widget.refresh_theme()
+
+        # Refresh chat view
+        if hasattr(self, "chat_view") and hasattr(self.chat_view, "refresh_theme"):
+            self.chat_view.refresh_theme()
+
+        # Refresh welcome page
+        if hasattr(self, "welcome_title"):
+            self.welcome_title.setStyleSheet(f"font-size: 22pt; font-weight: bold; color: {theme.accent};")
+            apply_caps_font(self.welcome_title, point_size=22, spacing=3.0)
+        if hasattr(self, "welcome_sub"):
+            self.welcome_sub.setStyleSheet(f"color: {theme.text_secondary}; font-size: 11pt;")
+        if hasattr(self, "welcome_status"):
+            self.welcome_status.setStyleSheet(f"color: {theme.text_muted}; font-size: 9.5pt;")
+
+        self._refresh_chrome_font()
+
+    def _refresh_chrome_font(self):
+        """Menu bar and status bar pick up the HUD lettering on cyberpunk skins."""
+        menubar = self.menuBar()
+        if menubar:
+            apply_caps_font(menubar, point_size=9, spacing=2.0)
+        if hasattr(self, "status_bar") and self.status_bar:
+            apply_caps_font(self.status_bar, point_size=8.5, bold=False, spacing=1.5)
 
     def _open_settings(self):
         dlg = SettingsDialog(self)
@@ -884,6 +895,40 @@ class WhatsQTMainWindow(QMainWindow):
         if msg_id and self.chat_view:
             self.chat_view.update_message_ack(msg_id, ack)
 
+    def _on_message_deleted(self, data: dict):
+        msg_id = data.get("messageId") or data.get("id")
+        everyone = bool(data.get("everyone", False))
+
+        if not msg_id:
+            return
+
+        # 1. Update active chat view if open
+        if self.chat_view and self.chat_view.active_chat:
+            self.chat_view.update_message_deleted(msg_id, everyone=everyone, by_me=False)
+
+        # 2. Update sidebar chat item if lastMessage was this message
+        for chat in self.chats_data:
+            last_msg = chat.get("lastMessage")
+            if last_msg:
+                last_id = str(last_msg.get("id") or "")
+                if last_id == msg_id or (last_id and msg_id and last_id.split("_")[-1] == msg_id.split("_")[-1]):
+                    if everyone:
+                        last_msg["type"] = "revoked"
+                        last_msg["body"] = "🚫 This message was deleted"
+                    else:
+                        last_msg["body"] = "[Message deleted]"
+                    cid = chat.get("id")
+                    if cid in self.chat_items_map:
+                        item, widget, _ = self.chat_items_map[cid]
+                        widget.update_data(chat)
+                        self.chat_items_map[cid] = (item, widget, chat)
+                    break
+
+    def _on_message_revoked(self, data: dict):
+        msg_id = data.get("id")
+        if msg_id:
+            self._on_message_deleted({"messageId": msg_id, "chatId": data.get("chatId"), "everyone": True})
+
     def _sync_contact_pictures(self):
         from client.widgets.chat_item import clear_avatar_cache
         clear_avatar_cache()
@@ -1047,7 +1092,9 @@ class WhatsQTMainWindow(QMainWindow):
             self, "About WhatsQT",
             "<h3>WhatsQT 1.0</h3>"
             "<p>A native, ultra-lightweight WhatsApp client built with <b>Qt</b> and <b>whatsapp-web.js</b>.</p>"
-            "<p>Styled to match classic Openbox / GTK desktop themes with minimal resource footprint.</p>"
+            "<p>Styled to match classic Openbox / GTK desktop themes with minimal resource footprint, "
+            "plus editor palettes (Catppuccin, Tokyo Night, Gruvbox, Rosé Pine, Nord and friends) "
+            "and neon cyberpunk skins that reshape the interface itself.</p>"
         )
 
     def closeEvent(self, event):

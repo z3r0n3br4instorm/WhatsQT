@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   whatsqt-server:
     build:
@@ -8,9 +6,15 @@ services:
     container_name: whatsqt-server
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      # Published on the host loopback only: reachable from this machine, never
+      # from the LAN or the internet. Use "0.0.0.0:3000:3000" (and set AUTH_TOKEN)
+      # if you deliberately want to expose the server to other machines.
+      - "127.0.0.1:3000:3000"
     environment:
       - PORT=3000
+      # Must stay 0.0.0.0: this is the bind address *inside* the container, and
+      # Docker's port forwarding cannot reach a process bound to the container's
+      # own loopback. External exposure is controlled by the ports mapping above.
       - HOST=0.0.0.0
       - AUTH_TOKEN= # Set a secret token here if hosting publicly
     dns:

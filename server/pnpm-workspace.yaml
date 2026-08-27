@@ -1,2 +1,6 @@
+# puppeteer ships a postinstall script that downloads its own Chromium build.
+# This project uses the system Chromium instead (PUPPETEER_EXECUTABLE_PATH), so the
+# script is denied explicitly. Without a decision recorded here, pnpm 10+ aborts the
+# install with ERR_PNPM_IGNORED_BUILDS rather than silently skipping it.
 allowBuilds:
-  puppeteer: set this to true or false
+  puppeteer: false

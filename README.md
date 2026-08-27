@@ -5,7 +5,7 @@ A native, ultra-lightweight **Qt6** desktop client for WhatsApp.
 ![WhatsQT Screenshot](assets/image.png)
 
 - **No Electron / No WebEngine**: 100% native Qt widgets with near-zero CPU and memory footprint.
-- **Linux Desktop Aesthetic**: Styled with Openbox `Natura Dark` and `Light` palettes.
+- **37 Themes**: Desktop skins (Natura, GTK 2/3, Windows, system Qt palette), editor palettes (Catppuccin, Tokyo Night, Gruvbox, Rosé Pine, Nord, Dracula, Ayu, One, Solarized, Everforest and more), plus cyberpunk skins that reshape the widgets themselves - hexagonal avatars, neon outlines and monospace HUD lettering.
 - **Voice Notes & Audio**: Inline audio player with play/pause and progress seekbar, plus direct voice note recording.
 - **Stickers & Emojis**: Browse, search, star favorites, and send synced WhatsApp stickers and emojis.
 - **Clipboard Image Paste**: Direct `Ctrl+V` pasting of screenshots and images with caption previews.
@@ -121,6 +121,70 @@ The backend container runs automatically in Docker. If you ever need to manage i
 
 ---
 
+## Network Access & Remote Hosting
+
+**By default the backend is private.** It is reachable only from the machine it runs on and
+is not exposed to your LAN or the internet:
+
+- **Docker**: published on the host loopback -> `ports: "127.0.0.1:3000:3000"` in `docker-compose.yml`
+- **Bare metal**: `run-server.sh` binds `HOST=127.0.0.1`
+
+### Environment variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `PORT` | `3000` | Port the server listens on |
+| `HOST` | `127.0.0.1` (`0.0.0.0` inside the container) | Bind address of the Node process |
+| `AUTH_TOKEN` | *(empty)* | Shared secret required on every API/WebSocket request |
+
+### Hosting the backend somewhere else
+
+To reach the server from another machine (a VPS, or your phone/laptop on the same LAN),
+**set a token first**, then open up the binding:
+
+**With Docker** - edit `docker-compose.yml`:
+
+```yaml
+ports:
+  - "0.0.0.0:3000:3000"     # was 127.0.0.1:3000:3000
+environment:
+  - PORT=3000
+  - HOST=0.0.0.0            # leave this alone, see note below
+  - AUTH_TOKEN=your-long-random-secret
+```
+
+Then `docker compose up -d` to re-create the container (a plain `restart` keeps the old
+port binding).
+
+> **Note on `HOST` in Docker**: `HOST` is the bind address *inside* the container and must
+> stay `0.0.0.0` - Docker's port forwarding cannot reach a process bound to the container's
+> own loopback, so setting it to `127.0.0.1` makes the server unreachable even from your own
+> machine. External exposure is controlled entirely by the `ports:` mapping.
+
+**Without Docker** - pass the variables to `run-server.sh`:
+
+```bash
+HOST=0.0.0.0 PORT=3000 AUTH_TOKEN=your-long-random-secret ./run-server.sh
+```
+
+### Pointing the client at it
+
+In WhatsQT open **Settings** (`Ctrl + S`) and set:
+
+- **Server Host URL / IP**: `http://<server-ip-or-domain>:3000`
+- **Auth Token**: the same `AUTH_TOKEN` you set on the server
+
+Use **Test Connection** to confirm before saving.
+
+> **Security**: this server drives a live WhatsApp account - anyone who can reach it can read
+> and send your messages. Never expose it without `AUTH_TOKEN`, and prefer a VPN (WireGuard,
+> Tailscale) or an SSH tunnel (`ssh -L 3000:127.0.0.1:3000 user@vps`) over a public port. Note
+> that Docker publishes ports via its own iptables rules, which bypass UFW - a host firewall
+> denying port 3000 will *not* protect a `0.0.0.0` mapping. Verify the binding with
+> `ss -tlnp | grep 3000`.
+
+---
+
 ## Project Structure
 
 ```
@@ -128,7 +192,7 @@ WhatsQT/
 ├── client/              # Native Qt6 Desktop Application (Python / PyQt6)
 │   ├── main.py          # Application entry point
 │   ├── main_window.py   # Main window & layout
-│   ├── theme.py         # Natura dark/light styles
+│   ├── theme.py         # Theme engine: 37 palettes + component style variants
 │   ├── icons.py         # SVG vector icons
 │   ├── thread_utils.py  # Thread lifecycle manager
 │   ├── utils.py         # Shared helpers

@@ -106,24 +106,28 @@ class ImagePasteDialog(QDialog):
         self.setWindowTitle("Send Image")
         self.file_path = file_path
         self.setFixedSize(380, 420)
-        self.setStyleSheet("""
-            QDialog {
-                background-color: #1a1e24;
-                border: 1px solid #5c4e45;
-                border-radius: 6px;
-            }
+
+        from client.theme import current_theme
+        theme = current_theme()
+
+        self.setStyleSheet(f"""
+            QDialog {{
+                background-color: {theme.bg_window};
+                border: 1px solid {theme.border};
+                border-radius: {theme.border_radius};
+            }}
         """)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(10)
 
         title = QLabel("Send Pasted Image")
-        title.setStyleSheet("font-weight: bold; font-size: 11pt; color: #f9f2ee;")
+        title.setStyleSheet(f"font-weight: bold; font-size: 11pt; color: {theme.text_primary};")
         layout.addWidget(title)
 
         preview_lbl = QLabel()
         preview_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        preview_lbl.setStyleSheet("background: #101418; border: 1px solid #2d333b; border-radius: 4px; padding: 4px;")
+        preview_lbl.setStyleSheet(f"background: {theme.bg_card}; border: 1px solid {theme.border_subtle}; border-radius: 4px; padding: 4px;")
         pix = QPixmap(file_path)
         if not pix.isNull():
             scaled = pix.scaled(340, 230, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
@@ -133,18 +137,6 @@ class ImagePasteDialog(QDialog):
         self.caption_edit = QLineEdit()
         self.caption_edit.setPlaceholderText("Add a caption...")
         self.caption_edit.setText(default_caption)
-        self.caption_edit.setStyleSheet("""
-            QLineEdit {
-                background-color: #101418;
-                color: #e0e2e8;
-                border: 1px solid #333842;
-                border-radius: 4px;
-                padding: 6px 10px;
-            }
-            QLineEdit:focus {
-                border-color: #5c4e45;
-            }
-        """)
         layout.addWidget(self.caption_edit)
 
         btn_box = QHBoxLayout()
@@ -156,7 +148,6 @@ class ImagePasteDialog(QDialog):
 
         send_btn = QPushButton("Send")
         send_btn.setObjectName("primaryButton")
-        send_btn.setStyleSheet("background-color: #5c4e45; color: #ffffff; font-weight: bold; padding: 6px 16px;")
         send_btn.clicked.connect(self.accept)
         btn_box.addWidget(send_btn)
 
@@ -191,21 +182,6 @@ class ChatInputEdit(QTextEdit):
         super().__init__(parent)
         self.setAcceptRichText(False)
         self.setPlaceholderText("Type a message... (Enter to send, Shift+Enter for newline)")
-        self.setStyleSheet("""
-            QTextEdit {
-                background-color: #16191d;
-                color: #e0e2e8;
-                border: 1px solid #333842;
-                border-radius: 4px;
-                padding: 6px 8px;
-                font-family: 'Fira Sans', sans-serif;
-                font-size: 10pt;
-            }
-            QTextEdit:focus {
-                border: 1px solid #5c4e45;
-                background-color: #191d22;
-            }
-        """)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.document().contentsChanged.connect(self._adjust_height)
@@ -276,6 +252,7 @@ class ChatView(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setObjectName("chatView")
         self.active_chat = None
         self.active_messages = []
         self.message_bubbles = {} # norm_id/raw_id/temp_id -> MessageBubble
@@ -291,8 +268,12 @@ class ChatView(QWidget):
         self._voice_timer.setInterval(1000)
         self._voice_timer.timeout.connect(self._update_voice_timer)
         self._init_ui()
+        self.refresh_theme()
 
     def _init_ui(self):
+        from client.theme import current_theme
+        theme = current_theme()
+
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
@@ -300,13 +281,6 @@ class ChatView(QWidget):
         # 1. Header Bar
         self.header_frame = QFrame()
         self.header_frame.setObjectName("chatHeader")
-        self.header_frame.setStyleSheet("""
-            QFrame#chatHeader {
-                background-color: #1d2024;
-                border-bottom: 1px solid #000000;
-                min-height: 52px;
-            }
-        """)
         header_layout = QHBoxLayout(self.header_frame)
         header_layout.setContentsMargins(12, 6, 12, 6)
         header_layout.setSpacing(10)
@@ -317,11 +291,13 @@ class ChatView(QWidget):
         name_layout = QVBoxLayout()
         name_layout.setSpacing(1)
         self.contact_name_lbl = QLabel("Select a chat")
-        self.contact_name_lbl.setStyleSheet("font-weight: bold; font-size: 11pt; color: #f9f2ee;")
+        self.contact_name_lbl.setObjectName("chatContactName")
+        self.contact_name_lbl.setStyleSheet(f"font-weight: bold; font-size: 11pt; color: {theme.text_primary};")
         name_layout.addWidget(self.contact_name_lbl)
 
         self.contact_status_lbl = QLabel("")
-        self.contact_status_lbl.setStyleSheet("color: #919191; font-size: 8.5pt;")
+        self.contact_status_lbl.setObjectName("chatContactStatus")
+        self.contact_status_lbl.setStyleSheet(f"color: {theme.text_muted}; font-size: 8.5pt;")
         name_layout.addWidget(self.contact_status_lbl)
         header_layout.addLayout(name_layout)
 
@@ -330,7 +306,7 @@ class ChatView(QWidget):
         from client.icons import get_icon, SVG_BELL, SVG_BELL_OFF
         self.mute_btn = QPushButton()
         self.mute_btn.setObjectName("iconButton")
-        self.mute_btn.setIcon(get_icon(SVG_BELL, "#a0a6b0", "#ffffff", 18))
+        self.mute_btn.setIcon(get_icon(SVG_BELL, theme.text_secondary, theme.text_primary, 18))
         self.mute_btn.setIconSize(QSize(18, 18))
         self.mute_btn.setToolTip("Mute Notifications")
         self.mute_btn.setFixedSize(32, 32)
@@ -357,31 +333,16 @@ class ChatView(QWidget):
         self.loading_bar.setTextVisible(False)
         self.loading_bar.setRange(0, 0)
         self.loading_bar.setVisible(False)
-        self.loading_bar.setStyleSheet("""
-            QProgressBar {
-                background-color: #1d2024;
-                border: none;
-                height: 2px;
-            }
-            QProgressBar::chunk {
-                background-color: #5c4e45;
-            }
-        """)
         main_layout.addWidget(self.loading_bar)
 
         # 2. Scroll Area for Messages
         self.scroll_area = QScrollArea()
+        self.scroll_area.setObjectName("chatScrollArea")
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll_area.setStyleSheet("""
-            QScrollArea {
-                background-color: #101418;
-                border: none;
-            }
-        """)
 
         self.messages_container = QWidget()
-        self.messages_container.setStyleSheet("background-color: #101418;")
+        self.messages_container.setObjectName("messagesContainer")
         self.messages_layout = QVBoxLayout(self.messages_container)
         self.messages_layout.setContentsMargins(10, 10, 10, 10)
         self.messages_layout.setSpacing(6)
@@ -393,20 +354,13 @@ class ChatView(QWidget):
 
         # 3. Quoted / Reply Banner (Hidden by default)
         self.reply_banner = QFrame()
-        self.reply_banner.setStyleSheet("""
-            QFrame {
-                background-color: #1d2024;
-                border-top: 1px solid #333842;
-                border-left: 4px solid #5c4e45;
-                padding: 4px;
-            }
-        """)
+        self.reply_banner.setObjectName("replyBanner")
         self.reply_banner.setVisible(False)
         reply_b_layout = QHBoxLayout(self.reply_banner)
         reply_b_layout.setContentsMargins(8, 4, 8, 4)
 
         self.reply_preview_lbl = QLabel("")
-        self.reply_preview_lbl.setStyleSheet("color: #e0e2e8; font-size: 9pt;")
+        self.reply_preview_lbl.setStyleSheet(f"color: {theme.text_primary}; font-size: 9pt;")
         reply_b_layout.addWidget(self.reply_preview_lbl)
 
         reply_b_layout.addStretch()
@@ -417,17 +371,15 @@ class ChatView(QWidget):
         self.cancel_reply_btn.setToolTip("Cancel Reply (Esc)")
         self.cancel_reply_btn.setStyleSheet("""
             QPushButton {
-                background-color: #272c33;
-                color: #e0e2e8;
-                border: 1px solid #3d444d;
-                border-radius: 12px;
-                font-size: 9pt;
+                background-color: transparent;
+                border: none;
+                font-size: 10pt;
                 font-weight: bold;
             }
             QPushButton:hover {
                 background-color: #b71c1c;
                 color: #ffffff;
-                border-color: #ff5252;
+                border-radius: 12px;
             }
         """)
         self.cancel_reply_btn.clicked.connect(self.clear_reply)
@@ -438,12 +390,6 @@ class ChatView(QWidget):
         # 4. Input Bar (Compact, bottom-aligned with auto-expanding input)
         self.input_frame = QFrame()
         self.input_frame.setObjectName("inputFrame")
-        self.input_frame.setStyleSheet("""
-            QFrame#inputFrame {
-                background-color: #1d2024;
-                border-top: 1px solid #000000;
-            }
-        """)
         input_layout = QHBoxLayout(self.input_frame)
         input_layout.setContentsMargins(10, 8, 10, 8)
         input_layout.setSpacing(6)
@@ -453,7 +399,7 @@ class ChatView(QWidget):
         from client.icons import get_icon, SVG_PAPERCLIP, SVG_SEND, SVG_STICKER, SVG_EMOJI
         self.attach_btn = QPushButton()
         self.attach_btn.setObjectName("iconButton")
-        self.attach_btn.setIcon(get_icon(SVG_PAPERCLIP, "#a0a6b0", "#ffffff", 20))
+        self.attach_btn.setIcon(get_icon(SVG_PAPERCLIP, theme.text_secondary, theme.text_primary, 20))
         self.attach_btn.setIconSize(QSize(20, 20))
         self.attach_btn.setToolTip("Attach File or Photo")
         self.attach_btn.setFixedSize(38, 38)
@@ -463,7 +409,7 @@ class ChatView(QWidget):
         # Sticker button (SVG icon)
         self.sticker_btn = QPushButton()
         self.sticker_btn.setObjectName("iconButton")
-        self.sticker_btn.setIcon(get_icon(SVG_STICKER, "#a0a6b0", "#ffffff", 20))
+        self.sticker_btn.setIcon(get_icon(SVG_STICKER, theme.text_secondary, theme.text_primary, 20))
         self.sticker_btn.setIconSize(QSize(20, 20))
         self.sticker_btn.setToolTip("Stickers & Favorites")
         self.sticker_btn.setFixedSize(38, 38)
@@ -473,7 +419,7 @@ class ChatView(QWidget):
         # Emoji button (SVG icon)
         self.emoji_btn = QPushButton()
         self.emoji_btn.setObjectName("iconButton")
-        self.emoji_btn.setIcon(get_icon(SVG_EMOJI, "#a0a6b0", "#ffffff", 20))
+        self.emoji_btn.setIcon(get_icon(SVG_EMOJI, theme.text_secondary, theme.text_primary, 20))
         self.emoji_btn.setIconSize(QSize(20, 20))
         self.emoji_btn.setToolTip("Emoji Picker")
         self.emoji_btn.setFixedSize(38, 38)
@@ -482,13 +428,14 @@ class ChatView(QWidget):
 
         # Voice recording banner (Hidden by default)
         self.voice_rec_frame = QFrame()
-        self.voice_rec_frame.setStyleSheet("""
-            QFrame {
-                background-color: #1a1e24;
+        self.voice_rec_frame.setObjectName("voiceRecFrame")
+        self.voice_rec_frame.setStyleSheet(f"""
+            QFrame#voiceRecFrame {{
+                background-color: {theme.bg_card};
                 border: 1px solid #b71c1c;
                 border-radius: 4px;
                 padding: 2px 6px;
-            }
+            }}
         """)
         self.voice_rec_frame.setVisible(False)
         vr_layout = QHBoxLayout(self.voice_rec_frame)
@@ -500,12 +447,11 @@ class ChatView(QWidget):
         vr_layout.addWidget(self.voice_rec_lbl, 1)
 
         cancel_v_btn = QPushButton("Cancel")
-        cancel_v_btn.setStyleSheet("background: transparent; color: #a0a6b0; border: 1px solid #333842; padding: 4px 10px;")
         cancel_v_btn.clicked.connect(self._cancel_voice_recording)
         vr_layout.addWidget(cancel_v_btn)
 
         send_v_btn = QPushButton("Send Voice")
-        send_v_btn.setStyleSheet("background-color: #5c4e45; color: #ffffff; font-weight: bold; padding: 4px 12px;")
+        send_v_btn.setObjectName("primaryButton")
         send_v_btn.clicked.connect(self._send_voice_recording)
         vr_layout.addWidget(send_v_btn)
 
@@ -522,17 +468,17 @@ class ChatView(QWidget):
         from client.icons import SVG_MIC
         self.mic_btn = QPushButton()
         self.mic_btn.setObjectName("iconButton")
-        self.mic_btn.setIcon(get_icon(SVG_MIC, "#a0a6b0", "#ffffff", 19))
+        self.mic_btn.setIcon(get_icon(SVG_MIC, theme.text_secondary, theme.text_primary, 19))
         self.mic_btn.setIconSize(QSize(19, 19))
         self.mic_btn.setToolTip("Record Voice Note")
         self.mic_btn.setFixedSize(38, 38)
         self.mic_btn.clicked.connect(self._toggle_voice_recording)
         input_layout.addWidget(self.mic_btn, alignment=Qt.AlignmentFlag.AlignBottom)
 
-        # Send button (SVG icon + Natura styling)
+        # Send button (SVG icon + Primary styling)
         self.send_btn = QPushButton()
         self.send_btn.setObjectName("sendButton")
-        self.send_btn.setIcon(get_icon(SVG_SEND, "#ffffff", "#ffffff", 18))
+        self.send_btn.setIcon(get_icon(SVG_SEND, theme.accent_text, theme.accent_text, 18))
         self.send_btn.setIconSize(QSize(18, 18))
         self.send_btn.setToolTip("Send Message (Enter)")
         self.send_btn.setFixedSize(44, 38)
@@ -540,6 +486,46 @@ class ChatView(QWidget):
         input_layout.addWidget(self.send_btn, alignment=Qt.AlignmentFlag.AlignBottom)
 
         main_layout.addWidget(self.input_frame)
+
+    def refresh_theme(self):
+        from client.theme import current_theme
+        theme = current_theme()
+        icon_col = theme.text_secondary
+        icon_hover = theme.text_primary
+
+        from client.icons import get_icon, SVG_PAPERCLIP, SVG_SEND, SVG_STICKER, SVG_EMOJI, SVG_MIC, SVG_BELL
+        if hasattr(self, "attach_btn"):
+            self.attach_btn.setIcon(get_icon(SVG_PAPERCLIP, icon_col, icon_hover, 20))
+        if hasattr(self, "sticker_btn"):
+            self.sticker_btn.setIcon(get_icon(SVG_STICKER, icon_col, icon_hover, 20))
+        if hasattr(self, "emoji_btn"):
+            self.emoji_btn.setIcon(get_icon(SVG_EMOJI, icon_col, icon_hover, 20))
+        if hasattr(self, "mic_btn"):
+            self.mic_btn.setIcon(get_icon(SVG_MIC, icon_col, icon_hover, 19))
+        if hasattr(self, "send_btn"):
+            self.send_btn.setIcon(get_icon(SVG_SEND, theme.accent_text, theme.accent_text, 18))
+        if hasattr(self, "mute_btn"):
+            self._update_mute_ui()
+
+        from client.theme import apply_caps_font, apply_glow
+        if hasattr(self, "contact_name_lbl"):
+            self.contact_name_lbl.setStyleSheet(f"font-weight: bold; font-size: 11pt; color: {theme.text_primary};")
+            apply_caps_font(self.contact_name_lbl, point_size=11, spacing=1.5)
+        if hasattr(self, "contact_status_lbl"):
+            self.contact_status_lbl.setStyleSheet(f"color: {theme.text_muted}; font-size: 8.5pt;")
+        if hasattr(self, "reply_preview_lbl"):
+            self.reply_preview_lbl.setStyleSheet(f"color: {theme.text_primary}; font-size: 9pt;")
+
+        # Neon halo on the send button (and none of it on the regular themes)
+        if hasattr(self, "send_btn"):
+            apply_glow(self.send_btn, radius=22, strength=190)
+        if hasattr(self, "avatar"):
+            self.avatar.update()
+
+        # Refresh all loaded message bubbles
+        for bubble in self.message_bubbles.values():
+            if hasattr(bubble, "refresh_theme"):
+                bubble.refresh_theme()
 
     def _on_mute_btn_clicked(self):
         if not self.active_chat:
@@ -696,6 +682,7 @@ class ChatView(QWidget):
             bubble = MessageBubble(msg, is_group=is_group)
             bubble.reply_clicked.connect(self.set_reply_to)
             bubble.forward_clicked.connect(self._on_forward_message)
+            bubble.delete_requested.connect(self._on_bubble_delete_requested)
             if norm_id:
                 self.message_bubbles[norm_id] = bubble
             if raw_id:
@@ -750,6 +737,7 @@ class ChatView(QWidget):
             bubble = MessageBubble(msg, is_group=is_group, animate=animate)
             bubble.reply_clicked.connect(self.set_reply_to)
             bubble.forward_clicked.connect(self._on_forward_message)
+            bubble.delete_requested.connect(self._on_bubble_delete_requested)
             
             if norm_id:
                 self.message_bubbles[norm_id] = bubble
@@ -896,6 +884,67 @@ class ChatView(QWidget):
             self.message_bubbles[norm_id].update_ack(ack)
         elif raw_id and raw_id in self.message_bubbles:
             self.message_bubbles[raw_id].update_ack(ack)
+
+    def _on_bubble_delete_requested(self, msg_data: dict, everyone: bool):
+        msg_id = msg_data.get("id")
+        if not msg_id:
+            return
+
+        from client.thread_utils import run_in_background
+        def _task():
+            try:
+                api.delete_message(msg_id, everyone=everyone)
+            except Exception as e:
+                print(f"[WhatsQT] Failed to delete message {msg_id}:", e)
+
+        run_in_background(_task)
+
+        if everyone:
+            self.update_message_deleted(msg_id, everyone=True, by_me=True)
+        else:
+            self._remove_bubble(msg_id)
+
+    def update_message_deleted(self, msg_id: str, everyone: bool = False, by_me: bool = False):
+        raw_id = str(msg_id or "")
+        norm_id = normalize_msg_id(raw_id)
+
+        bubble = None
+        if norm_id and norm_id in self.message_bubbles:
+            bubble = self.message_bubbles[norm_id]
+        elif raw_id and raw_id in self.message_bubbles:
+            bubble = self.message_bubbles[raw_id]
+
+        if bubble:
+            if everyone:
+                bubble.mark_as_revoked(by_me=by_me)
+            else:
+                self._remove_bubble(raw_id)
+        else:
+            if not everyone:
+                self._remove_bubble(raw_id)
+
+    def _remove_bubble(self, msg_id: str):
+        raw_id = str(msg_id or "")
+        norm_id = normalize_msg_id(raw_id)
+
+        bubble = None
+        if norm_id and norm_id in self.message_bubbles:
+            bubble = self.message_bubbles.pop(norm_id)
+            self.message_bubbles.pop(raw_id, None)
+        elif raw_id and raw_id in self.message_bubbles:
+            bubble = self.message_bubbles.pop(raw_id)
+            if norm_id:
+                self.message_bubbles.pop(norm_id, None)
+
+        if bubble:
+            self.messages_layout.removeWidget(bubble)
+            bubble.deleteLater()
+
+        # Also remove from active_messages list
+        self.active_messages = [
+            m for m in self.active_messages
+            if str(m.get("id") or "") != raw_id and normalize_msg_id(str(m.get("id") or "")) != norm_id
+        ]
 
     def _on_scroll_range_changed(self, min_val, max_val):
         self.scroll_area.verticalScrollBar().setValue(max_val)

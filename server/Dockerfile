@@ -14,7 +14,9 @@ ENV HOST=0.0.0.0
 
 WORKDIR /app
 
-COPY package.json pnpm-lock.yaml* ./
+# pnpm-workspace.yaml carries the build-script approvals and must be present before
+# install, otherwise pnpm aborts on puppeteer's unapproved postinstall script.
+COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml* ./
 RUN npm install -g pnpm && pnpm install --prod
 
 COPY . .

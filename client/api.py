@@ -109,6 +109,7 @@ class WhatsAppAPI(QObject):
     message_received = pyqtSignal(dict)
     message_ack = pyqtSignal(dict)
     message_revoked = pyqtSignal(dict)
+    message_deleted = pyqtSignal(dict)
     chat_mute_changed = pyqtSignal(dict)
     error_occurred = pyqtSignal(str)
 
@@ -200,6 +201,10 @@ class WhatsAppAPI(QObject):
 
         elif event == "message_revoke":
             self.message_revoked.emit(data)
+            self.message_deleted.emit({"messageId": data.get("id"), "chatId": data.get("chatId"), "everyone": True})
+
+        elif event == "message_deleted":
+            self.message_deleted.emit(data)
 
         elif event == "chat_mute_change":
             self.chat_mute_changed.emit(data)
@@ -343,6 +348,14 @@ class WhatsAppAPI(QObject):
             requests.post(url, headers=self._headers(), timeout=5)
         except Exception:
             pass
+
+    def delete_message(self, message_id: str, everyone: bool = False) -> dict:
+        import urllib.parse
+        safe_mid = urllib.parse.quote(str(message_id), safe="")
+        url = f"{config.host_url}/api/messages/{safe_mid}/delete"
+        res = requests.post(url, headers=self._headers(), json={"everyone": bool(everyone)}, timeout=15)
+        res.raise_for_status()
+        return res.json()
 
     def request_restart(self) -> dict:
         url = f"{config.host_url}/api/auth/restart"

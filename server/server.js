@@ -14,7 +14,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = process.env.PORT || 3000;
-const HOST = process.env.HOST || '0.0.0.0';
+// Loopback by default: the session this server holds is a live WhatsApp account,
+// so it is never network-exposed unless HOST is set explicitly. The container
+// image sets HOST=0.0.0.0 because Docker forwards into the container's interface.
+const HOST = process.env.HOST || '127.0.0.1';
 const AUTH_TOKEN = process.env.AUTH_TOKEN || '';
 
 const upload = multer({ dest: path.join(__dirname, '.temp_uploads') });
@@ -232,9 +235,27 @@ function initWhatsAppClient() {
     });
 
     client.on('message_revoke_everyone', async (after, before) => {
+        const msgId = (after && after.id && after.id._serialized) || (before && before.id && before.id._serialized) || (after && after.protocolMessageKey && after.protocolMessageKey._serialized) || (after ? String(after.id) : null);
+        const chatId = (after && after.to) || (after && after.from) || (before && before.to) || (before && before.from);
         broadcast('message_revoke', {
-            id: after ? after.id._serialized : (before ? before.id._serialized : null),
-            chatId: after ? after.to : (before ? before.to : null)
+            id: msgId,
+            chatId: chatId,
+            everyone: true
+        });
+        broadcast('message_deleted', {
+            messageId: msgId,
+            chatId: chatId,
+            everyone: true
+        });
+    });
+
+    client.on('message_revoke_me', async (msg) => {
+        const msgId = msg && msg.id && (msg.id._serialized || msg.id);
+        const chatId = msg && (msg.to || msg.from);
+        broadcast('message_deleted', {
+            messageId: msgId,
+            chatId: chatId,
+            everyone: false
         });
     });
 
@@ -1234,6 +1255,121 @@ app.post('/api/messages/:messageId/star-sticker', async (req, res) => {
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
+});
+
+// Delete a message (permanently for everyone or for me only)
+app.post('/api/messages/:messageId/delete', async (req, res) => {
+    if (clientState !== 'READY' || !client) {
+        return res.status(503).json({ error: 'WhatsApp client is not ready' });
+    }
+    try {
+        const { messageId } = req.params;
+        const everyone = req.body && typeof req.body.everyone !== 'undefined' ? Boolean(req.body.everyone) : false;
+
+        const result = await client.pupPage.evaluate(async (msgId, everyone) => {
+            try {
+                const collections = (window.require ? window.require('WAWebCollections') : null) || window.Store || {};
+                const MsgColl = collections.Msg || window.Store?.Msg;
+                const ChatColl = collections.Chat || window.Store?.Chat;
+
+                let msg = MsgColl ? MsgColl.get(msgId) : null;
+                if (!msg && MsgColl && typeof MsgColl.getMessagesById === 'function') {
+                    const fetched = await MsgColl.getMessagesById([msgId]);
+                    msg = fetched?.messages?.[0] || fetched?.[0];
+                }
+
+                if (!msg) {
+                    return { success: false, error: 'Message not found' };
+                }
+
+                const remoteWid = msg.id?.remote || (msg.chat && msg.chat.id) || (msg.to ? msg.to : msg.from);
+                let chat = ChatColl ? (ChatColl.get(remoteWid) || (typeof ChatColl.find === 'function' ? await ChatColl.find(remoteWid) : null)) : null;
+
+                if (!chat && window.WWebJS && typeof window.WWebJS.getChat === 'function') {
+                    try {
+                        const targetChatId = typeof remoteWid === 'string' ? remoteWid : (remoteWid?._serialized || remoteWid?.$1);
+                        chat = await window.WWebJS.getChat(targetChatId, { getAsModel: false });
+                    } catch (e) {}
+                }
+
+                if (!chat) {
+                    return { success: false, error: 'Chat not found' };
+                }
+
+                const cap = window.require ? window.require('WAWebMsgActionCapability') : null;
+                const canRevoke = (cap && (
+                    (typeof cap.canSenderRevokeMsg === 'function' && cap.canSenderRevokeMsg(msg)) ||
+                    (typeof cap.canAdminRevokeMsg === 'function' && cap.canAdminRevokeMsg(msg))
+                )) || Boolean(msg.id && msg.id.fromMe);
+
+                const waCmd = window.require ? window.require('WAWebCmd') : null;
+                const Cmd = waCmd?.Cmd || waCmd || window.Store?.Cmd;
+
+                if (everyone) {
+                    if (!canRevoke) {
+                        return { success: false, error: 'You cannot delete this message for everyone.' };
+                    }
+                    if (Cmd && typeof Cmd.sendRevokeMsgs === 'function') {
+                        try {
+                            await Cmd.sendRevokeMsgs(chat, { list: [msg], type: 'message' }, { clearMedia: true });
+                        } catch (err1) {
+                            await Cmd.sendRevokeMsgs(chat, [msg], { clearMedia: true, type: msg.id.fromMe ? 'Sender' : 'Admin' });
+                        }
+                    } else if (window.Store?.SendMsg && typeof window.Store.SendMsg.sendRevokeMsgs === 'function') {
+                        await window.Store.SendMsg.sendRevokeMsgs(chat, [msg]);
+                    } else {
+                        return { success: false, error: 'Revoke command not available in WhatsApp Web' };
+                    }
+                    return { success: true, messageId: msgId, chatId: typeof remoteWid === 'string' ? remoteWid : (remoteWid?._serialized || null), everyone: true };
+                } else {
+                    if (Cmd && typeof Cmd.sendDeleteMsgs === 'function') {
+                        try {
+                            await Cmd.sendDeleteMsgs(chat, { list: [msg], type: 'message' }, true);
+                        } catch (err2) {
+                            await Cmd.sendDeleteMsgs(chat, [msg], true);
+                        }
+                    } else if (window.Store?.SendMsg && typeof window.Store.SendMsg.sendDeleteMsgs === 'function') {
+                        await window.Store.SendMsg.sendDeleteMsgs(chat, [msg]);
+                    } else {
+                        return { success: false, error: 'Delete command not available in WhatsApp Web' };
+                    }
+                    return { success: true, messageId: msgId, chatId: typeof remoteWid === 'string' ? remoteWid : (remoteWid?._serialized || null), everyone: false };
+                }
+            } catch (err) {
+                return { success: false, error: err.message || String(err) };
+            }
+        }, messageId, everyone);
+
+        if (!result || !result.success) {
+            return res.status(400).json({ error: result?.error || 'Failed to delete message' });
+        }
+
+        broadcast('message_deleted', {
+            messageId: result.messageId || messageId,
+            chatId: result.chatId || null,
+            everyone: Boolean(everyone)
+        });
+
+        res.json({
+            success: true,
+            messageId: result.messageId || messageId,
+            chatId: result.chatId || null,
+            everyone: Boolean(everyone)
+        });
+    } catch (e) {
+        console.error(`[WhatsApp] Failed to delete message ${req.params.messageId}:`, e);
+        res.status(500).json({ error: e.message || 'Failed to delete message' });
+    }
+});
+
+// Also support DELETE /api/messages/:messageId
+app.delete('/api/messages/:messageId', async (req, res) => {
+    req.url = `/api/messages/${encodeURIComponent(req.params.messageId)}/delete`;
+    if (req.query && req.query.everyone) {
+        req.body = req.body || {};
+        req.body.everyone = req.query.everyone === 'true' || req.query.everyone === '1';
+    }
+    return app._router.handle(req, res);
 });
 
 // Download media for a specific message

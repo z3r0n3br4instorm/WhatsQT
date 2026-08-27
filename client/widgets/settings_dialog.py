@@ -26,15 +26,15 @@ class SettingsDialog(QDialog):
         main_layout.setSpacing(14)
         main_layout.setContentsMargins(18, 18, 18, 18)
 
+        from client.theme import THEME_GROUPS
+
         # Server Configuration Group
         server_group = QGroupBox("Server Connection (HostIP & Port)")
-        server_group.setStyleSheet("QGroupBox { font-weight: bold; border: 1px solid #333842; margin-top: 6px; padding-top: 10px; }")
         s_layout = QVBoxLayout(server_group)
         s_layout.setSpacing(10)
 
         # Host URL / IP
         lbl_host = QLabel("Server Host URL / IP:")
-        lbl_host.setStyleSheet("color: #e0e2e8;")
         s_layout.addWidget(lbl_host)
 
         self.host_input = QLineEdit()
@@ -43,7 +43,6 @@ class SettingsDialog(QDialog):
 
         # Auth Token
         lbl_token = QLabel("Auth Token (Optional - if server is password protected):")
-        lbl_token.setStyleSheet("color: #e0e2e8;")
         s_layout.addWidget(lbl_token)
 
         self.token_input = QLineEdit()
@@ -67,7 +66,6 @@ class SettingsDialog(QDialog):
 
         # Appearance & Behavior Group
         app_group = QGroupBox("Appearance & Preferences")
-        app_group.setStyleSheet("QGroupBox { font-weight: bold; border: 1px solid #333842; margin-top: 6px; padding-top: 10px; }")
         a_layout = QVBoxLayout(app_group)
         a_layout.setSpacing(10)
 
@@ -75,10 +73,16 @@ class SettingsDialog(QDialog):
         theme_row = QHBoxLayout()
         theme_row.addWidget(QLabel("Theme:"))
         self.theme_combo = QComboBox()
-        self.theme_combo.addItem("Natura Dark (Matches Openbox/GTK)", "natura_dark")
-        self.theme_combo.addItem("Natura Light", "natura_light")
-        self.theme_combo.addItem("Classic System Theme", "system")
-        theme_row.addWidget(self.theme_combo)
+        for group_name, entries in THEME_GROUPS:
+            # Family headers are plain rows with no data, made unselectable below.
+            self.theme_combo.addItem(f"— {group_name} —", None)
+            header_idx = self.theme_combo.count() - 1
+            model_item = self.theme_combo.model().item(header_idx)
+            if model_item is not None:
+                model_item.setEnabled(False)
+            for theme_id, disp in entries:
+                self.theme_combo.addItem(f"    {disp}", theme_id)
+        theme_row.addWidget(self.theme_combo, 1)
         a_layout.addLayout(theme_row)
 
         # Auto Connect checkbox
@@ -199,13 +203,19 @@ class SettingsDialog(QDialog):
 
         config.host_url = host
         config.auth_token = self.token_input.text().strip()
-        config.theme = self.theme_combo.currentData()
         config.auto_connect = self.auto_connect_cb.isChecked()
         config.enable_notifications = self.notifications_cb.isChecked()
 
-        # Apply theme
-        from PyQt6.QtWidgets import QApplication
-        apply_theme(QApplication.instance(), config.theme)
+        # Apply theme. Prefer the main window's handler so already-built chat rows,
+        # bubbles and the theme menu follow along; fall back to a bare re-style.
+        selected_theme = self.theme_combo.currentData() or config.theme
+        parent = self.parent()
+        if parent is not None and hasattr(parent, "_set_theme"):
+            parent._set_theme(selected_theme)
+        else:
+            from PyQt6.QtWidgets import QApplication
+            config.theme = selected_theme
+            apply_theme(QApplication.instance(), selected_theme)
 
         self.accept()
 

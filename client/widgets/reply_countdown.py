@@ -40,28 +40,31 @@ class ReplyCountdown(QDialog):
     # -- ui ----------------------------------------------------------------
 
     def _build_ui(self):
+        from client.theme import current_theme
+        theme = current_theme()
+
         outer = QVBoxLayout(self)
         outer.setContentsMargins(16, 14, 16, 14)
         outer.setSpacing(10)
 
         self.title_lbl = QLabel(TITLE)
         self.title_lbl.setStyleSheet(
-            "color: #e0e2e8; font-weight: bold; font-size: 10.5pt;"
+            f"color: {theme.text_primary}; font-weight: bold; font-size: 10.5pt;"
         )
         outer.addWidget(self.title_lbl)
 
         self.chat_lbl = QLabel("")
         self.chat_lbl.setWordWrap(True)
-        self.chat_lbl.setStyleSheet("color: #8c929a; font-size: 9pt;")
+        self.chat_lbl.setStyleSheet(f"color: {theme.text_secondary}; font-size: 9pt;")
         outer.addWidget(self.chat_lbl)
 
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.bar.setFixedHeight(8)
         self.bar.setStyleSheet(
-            "QProgressBar { background-color: #16191d; border: 1px solid #333842; "
-            "border-radius: 4px; }"
-            "QProgressBar::chunk { background-color: #42a5f5; border-radius: 3px; }"
+            f"QProgressBar {{ background-color: {theme.bg_input}; border: 1px solid {theme.border}; "
+            f"border-radius: {theme.border_radius}; }}"
+            f"QProgressBar::chunk {{ background-color: {theme.accent}; border-radius: {theme.border_radius}; }}"
         )
         outer.addWidget(self.bar)
 
@@ -69,24 +72,24 @@ class ReplyCountdown(QDialog):
         row.setContentsMargins(0, 0, 0, 0)
 
         self.hint_lbl = QLabel("Waiting for more messages")
-        self.hint_lbl.setStyleSheet("color: #666b73; font-size: 8.5pt;")
+        self.hint_lbl.setStyleSheet(f"color: {theme.text_muted}; font-size: 8.5pt;")
         row.addWidget(self.hint_lbl)
         row.addStretch()
 
         self.secs_lbl = QLabel("")
         self.secs_lbl.setStyleSheet(
-            "color: #e0e2e8; font-weight: bold; font-size: 10pt;"
+            f"color: {theme.text_primary}; font-weight: bold; font-size: 10pt;"
         )
         row.addWidget(self.secs_lbl)
         outer.addLayout(row)
 
         line = QFrame()
         line.setFrameShape(QFrame.Shape.HLine)
-        line.setStyleSheet("color: #2c313a;")
+        line.setStyleSheet(f"color: {theme.border_subtle};")
         outer.addWidget(line)
 
         self.queue_lbl = QLabel("")
-        self.queue_lbl.setStyleSheet("color: #666b73; font-size: 8.5pt;")
+        self.queue_lbl.setStyleSheet(f"color: {theme.text_muted}; font-size: 8.5pt;")
         outer.addWidget(self.queue_lbl)
 
     def _place(self):

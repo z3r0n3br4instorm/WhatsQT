@@ -109,6 +109,9 @@ class QRView(QWidget):
         self._init_ui()
 
     def _init_ui(self):
+        from client.theme import current_theme
+        theme = current_theme()
+
         main_layout = QVBoxLayout(self)
         main_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         main_layout.setContentsMargins(20, 20, 20, 20)
@@ -116,13 +119,13 @@ class QRView(QWidget):
         # Card container
         card = QFrame()
         card.setObjectName("qrCard")
-        card.setStyleSheet("""
-            QFrame#qrCard {
-                background-color: #1d2024;
-                border: 1px solid #000000;
-                border-radius: 6px;
+        card.setStyleSheet(f"""
+            QFrame#qrCard {{
+                background-color: {theme.bg_card};
+                border: 1px solid {theme.border};
+                border-radius: {theme.border_radius};
                 max-width: 480px;
-            }
+            }}
         """)
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(24, 24, 24, 24)
@@ -130,18 +133,12 @@ class QRView(QWidget):
 
         # Title
         title = QLabel("Link WhatsApp Account")
-        title.setStyleSheet("font-size: 14pt; font-weight: bold; color: #f9f2ee;")
+        title.setStyleSheet(f"font-size: 14pt; font-weight: bold; color: {theme.text_primary};")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         card_layout.addWidget(title)
 
         # Tabs for QR Scan vs Phone Number Pairing
         self.tabs = QTabWidget()
-        self.tabs.setStyleSheet("""
-            QTabBar::tab {
-                min-width: 150px;
-                padding: 6px;
-            }
-        """)
 
         # Tab 1: QR Code
         qr_tab = QWidget()
@@ -155,7 +152,7 @@ class QRView(QWidget):
             "2. Tap Menu or Settings and select Linked Devices\n"
             "3. Tap 'Link a device' and point camera at this QR code"
         )
-        instructions.setStyleSheet("color: #919191; font-size: 9.5pt; line-height: 1.4;")
+        instructions.setStyleSheet(f"color: {theme.text_secondary}; font-size: 9.5pt; line-height: 1.4;")
         qr_tab_layout.addWidget(instructions)
 
         # QR Widget
@@ -180,7 +177,7 @@ class QRView(QWidget):
         pair_info = QLabel(
             "Enter your phone number with country code (e.g. +1234567890 or 919876543210) to receive an 8-digit pairing code."
         )
-        pair_info.setStyleSheet("color: #919191; font-size: 9.5pt;")
+        pair_info.setStyleSheet(f"color: {theme.text_secondary}; font-size: 9.5pt;")
         pair_info.setWordWrap(True)
         pair_tab_layout.addWidget(pair_info)
 
@@ -195,16 +192,21 @@ class QRView(QWidget):
 
         self.status_loading_lbl = QLabel("")
         self.status_loading_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.status_loading_lbl.setStyleSheet("color: #42a5f5; font-size: 9.5pt; font-weight: bold;")
+        self.status_loading_lbl.setStyleSheet(f"color: {theme.accent}; font-size: 9.5pt; font-weight: bold;")
         self.status_loading_lbl.setVisible(False)
         pair_tab_layout.addWidget(self.status_loading_lbl)
 
         self.code_display = QLabel("")
         self.code_display.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.code_display.setStyleSheet(
-            "font-size: 18pt; font-weight: bold; letter-spacing: 4px; "
-            "color: #42a5f5; padding: 12px; background: #14171a; border-radius: 4px;"
-        )
+        self.code_display.setStyleSheet(f"""
+            QLabel {{
+                font-size: 18pt; font-weight: bold; letter-spacing: 4px;
+                color: {theme.accent}; padding: 12px;
+                background-color: {theme.bg_input};
+                border: 1px solid {theme.border};
+                border-radius: {theme.border_radius};
+            }}
+        """)
         self.code_display.setVisible(False)
         pair_tab_layout.addWidget(self.code_display)
         pair_tab_layout.addStretch()
